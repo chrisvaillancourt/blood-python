@@ -32,7 +32,7 @@ requires = ["blood-python"]
 build-backend = "blood_python"
 
 [tool.uv.sources]
-blood-python = { path = "../blood-python" }    # it isn't on PyPI yet
+blood-python = { path = "../blood-python" }    # until it's on PyPI; remove it before you publish
 
 [tool.uv]
 cache-keys = [{ file = "pyproject.toml" }, { file = "**/*.blood" }, { file = "package.lock" }]
@@ -61,34 +61,40 @@ To use one of Blood's own packages, add it with `blood pkg add NAME` and call it
 
 ## What Python sees
 
-Every `pub fn` in the package becomes a function, with its `///` comment as the docstring. Anything that has no Python form stops the build, with a list of what to change. Make helpers `priv`.
+Every `pub fn` in the package becomes a function, with its `///` comment as the docstring. One in a nested namespace, such as `shouting.quiet.whisper`, becomes plain `whisper`. Anything that has no Python form stops the build, with a list of what to change. Make helpers `priv`. Test files are left out.
 
-| Blood | Python |
-|---|---|
-| integers, `f32`, `f64`, `bool`, `str` | `int`, `float`, `bool`, `str`; a number that doesn't fit raises `OverflowError` |
-| `[u8]`, `Vec<u8>`, `std.bytes.Bytes` | takes any bytes-like object, returns `bytes` |
-| `[f64]` and other number slices | takes a matching buffer (`array`, NumPy) without copying, or copies any sequence |
-| `mut [f64]` | writes into a writable buffer |
-| `[str]`, `Vec<T>` | takes a sequence, returns a `list` |
-| `Option<T>`, `(A, B)` | `T \| None`, `tuple` |
-| a struct whose fields are all `pub` | returned as a named tuple |
-| an enum without data | strings, typed as a `Literal` |
-| a struct with functions of its own (`Counter.new`, `Counter.add`) | a class; `new` is the constructor |
-| `fails { E }` | raises `E`, with `E`'s public fields (or an enum's `kind`) as attributes |
-| a trap, such as an index out of range | raises `TrapError` |
-| a default, as in `marks: u64 = 1` | the same default |
+| Blood | As an argument | As a result |
+|---|---|---|
+| integers, `f32`, `f64` | `int` or `float`; one that doesn't fit raises `OverflowError` | `int` or `float` |
+| `bool`, `str` | `bool`, `str` | the same |
+| `[u8]`, `Vec<u8>`, `std.bytes.Bytes` | any bytes-like object | `bytes` |
+| `[f64]`, `Vec<i32>` and other numbers | a sequence. A buffer of exactly that type (`array`, NumPy) isn't copied for `[f64]` | `list` |
+| `mut [f64]`, `mut [u8]` | a writable buffer of exactly that type, changed in place | |
+| `[str]`, `Vec<str>` | a sequence of `str` | `list` |
+| a list of anything else, `(A, B)` | not yet | `list`, `tuple` |
+| `Option<T>` | `T \| None` | `T \| None` |
+| an enum without data | one of its names as a string, such as `"only_left"` | the same, typed as a `Literal` |
+| a struct whose fields are all `pub` | not yet | a tuple whose items also have names, like `time.struct_time` |
+| a struct with functions of its own (`Counter.new`, `Counter.add`) | only as the object a method is called on | a class. `new` is the constructor, and fields aren't visible |
 
-Each package has its own `BloodError`, the base of all its exceptions.
+- **Defaults:** `marks: u64 = 1` is optional in Python too. An `Option` can only default to `.None`.
+- **Failures:** `fails { E }` raises `E`, with `E`'s public fields as attributes. When `E` is an enum, its `kind` attribute names the variant.
+- **Traps:** a check that fails while Blood runs, such as an index out of range, raises `TrapError`.
+- Each package has its own `BloodError`, the base of all its exceptions.
 
 ## Good to know
 
 - **Threads:** the GIL is released while Blood runs, so calls run in parallel. Don't change a buffer in one thread while Blood reads it in another. Calls on the same object take turns.
+- **Buffers:** a buffer that Blood changes can't share memory with another argument, so `add(a, out=a)` raises `ValueError`.
 - **Pythons:** one wheel works on 3.12 and every later version. Free-threaded Python needs its own wheel, built by running that Python.
-- **Platforms:** tested on macOS arm64 and Linux arm64. Linux x86-64 should work but is untested. Windows doesn't work.
+- **Platforms:** tested on macOS arm64 and Linux arm64. Linux x86-64 should work but is untested. Windows and Intel Macs don't work.
 - **Linux wheels:** build them in a `manylinux_2_34` image, with Clang added. They then run on glibc 2.34 or later, such as Ubuntu 22.04 and Debian 12. In a `manylinux_2_28` image, Blood 0.0.20 can't fetch packages.
+- **CPUs:** a wheel's name can't say which CPU it needs, so Linux builds leave out instructions that older arm64 and x86-64 processors lack. Set `BLOOD_CPU` to build for a newer one, such as `BLOOD_CPU=x86-64-v3`, if you control where the wheel goes.
 - **Traps leak.** Memory in use when a trap happens is never freed ([blood#950](https://github.com/anomalyco/blood/issues/950)), and an object whose method trapped can't be used again. Prefer `fails` for anything a caller can cause.
+- **Deep recursion crashes.** Blood code that recurses too deeply ends the process instead of raising an error.
 - **Objects:** a package can hold about 65,000 live objects of its own classes.
-- **Not yet:** maps, generic functions, class instances as arguments, callbacks into Python, functions that fail with more than one type, a package with its own C code, and `.Path` dependencies.
+- **What's packed:** an sdist holds `pyproject.toml`, the `.blood` files, `package.lock`, and the README and license files that `pyproject.toml` names. A wheel also carries Blood's own licenses, because Blood's runtime is part of it. Add the licenses of any other packages you use to `license-files`.
+- **Not yet:** maps, generic functions, class instances as arguments or inside other values, structs that contain themselves, callbacks into Python, functions that fail with more than one type, a package with its own C code, and `.Path` dependencies.
 
 ## How it works
 
@@ -104,9 +110,8 @@ Each package has its own `BloodError`, the base of all its exceptions.
 
 ```sh
 export BLOOD=~/.blood/toolchains/v0.0.20/blood    # when `blood` on PATH is another version
-uv sync && uv run pytest
+uv sync --all-packages && uv run pytest    # also builds and tests packages/diff
 uv run ruff check . && uv run ty check src
-cd packages/diff && uv sync && uv run pytest
 ```
 
 The first build after installing a Blood version takes up to a minute while Blood compiles its standard library. After that, a build takes about a second.

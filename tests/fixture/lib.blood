@@ -238,3 +238,27 @@ pub fn counter_or_fail(start: u64) -> Counter fails { RepeatError } {
 pub struct Token { priv id: u64 }
 pub fn Token.id(t: Token) -> u64 { t.id }
 pub fn token(id: u64) -> Token { Token { id } }
+
+// Names and text that could trip up the generated code.
+
+pub fn picks(x: str, in_x: str, x_ends: u64, me: [str], cx: u64) -> (str, str, u64, u64, u64) {
+    (x.clone(), in_x.clone(), x_ends, me.len, cx)
+}
+/// Ends in a "quote"
+pub fn cafe_or(text: str = "café", mask: u32 = 0xff, scale: f64 = 1e3) -> str { "$text ${mask} ${scale}" }
+pub struct Tally { pub count: u64, pub index: u64 }
+pub fn tally() -> Tally { Tally { count: 3, index: 4 } }
+pub struct Nothing {}
+pub fn nothing_at_all() -> Nothing { Nothing {} }
+/// Hides a builtin in the type stubs.
+pub fn list(cls: u64) -> Vec<u64> { [cls] }
+pub struct Odd { priv n: u64 }
+pub fn Odd.new(cls: u64) -> Odd { Odd { n: cls } }
+pub fn Odd.str(o: blood_fixture.Odd) -> str { "${o.n}" }
+
+pub fn echo_f32s(xs: [f32]) -> Vec<f32> { xs.to_vec() }
+pub fn zero(mut data: [u8]) { for i in 0..data.len { data[i] = 0 } }
+pub fn count_bytes(data: std.bytes.Bytes, move more: std.bytes.Bytes) -> u64 { data.len() + more.len() }
+pub fn add_into(mut into: [f64], xs: [f64]) {
+    for i in 0..into.len { into[i] = into[i] + xs[i] }
+}

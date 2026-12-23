@@ -13,6 +13,30 @@ typedef struct {
     PyThread_type_lock lock;
 } bpy_instance;
 
+/* ---- Threads ---- */
+
+/* Blood keeps memory for each thread that calls it. Its own cleanup at thread exit misses some of
+   that, so each Python thread's state holds a capsule that cleans up when the thread ends. */
+static _Thread_local int bpy_watched;
+
+static void bpy_thread_ends(PyObject *capsule) {
+    /* At exit, or after a fork, another thread may be the one that clears this state. */
+    if (PyCapsule_GetPointer(capsule, NULL) == (void *)&bpy_watched) {
+        blood_thread_leave();
+        bpy_watched = 0;
+    }
+}
+
+static void bpy_watch(void) {
+    if (bpy_watched) return;
+    PyObject *error = PyErr_GetRaisedException();
+    PyObject *state = PyThreadState_GetDict(); /* borrowed */
+    PyObject *capsule = PyCapsule_New(&bpy_watched, NULL, bpy_thread_ends);
+    if (state && capsule && !PyDict_SetItem(state, bpy_trap_error, capsule)) bpy_watched = 1;
+    Py_XDECREF(capsule);
+    PyErr_SetRaisedException(error); /* and drop any from above: this can wait for another call */
+}
+
 /* ---- One call ---- */
 
 typedef struct {
@@ -21,11 +45,13 @@ typedef struct {
     PyObject **stack;
     Py_ssize_t count, room;
     int failed; /* a Python exception is set */
+    const bpy_error_kind *raising; /* set once its message and attributes are on the stack */
 } bpy_call;
 
 static void bpy_start(bpy_call *c, PyObject *self) {
     memset(c, 0, sizeof *c);
     PyThread_type_lock lock = self ? ((bpy_instance *)self)->lock : NULL;
+    bpy_watch();
     c->saved = PyEval_SaveThread();
     if (lock) {
         PyThread_acquire_lock(lock, WAIT_LOCK);
@@ -61,16 +87,17 @@ static void bpy_push(bpy_call *c, PyObject *o) {
     c->stack[c->count++] = o;
 }
 
-/* Hands the last `n` objects to the caller, who now owns them. */
-static PyObject **bpy_pop(bpy_call *c, Py_ssize_t n) {
-    if (c->failed) return NULL;
+/* Points `items` at the last `n` objects, which the caller now owns. */
+static int bpy_pop(bpy_call *c, Py_ssize_t n, PyObject ***items) {
+    if (c->failed) return -1;
     if (n < 0 || n > c->count) {
         PyErr_SetString(PyExc_SystemError, "blood-python: unbalanced result");
         c->failed = 1;
-        return NULL;
+        return -1;
     }
     c->count -= n;
-    return c->stack + c->count;
+    *items = n ? c->stack + c->count : NULL;
+    return 0;
 }
 
 static void bpy_clear(bpy_call *c) {
@@ -78,6 +105,22 @@ static void bpy_clear(bpy_call *c) {
     PyMem_Free(c->stack);
     c->stack = NULL;
     c->room = 0;
+}
+
+/* Creating an exception can run the program's own code, so this waits until the object is free. */
+static void bpy_raise(bpy_call *c) {
+    const bpy_error_kind *e = c->raising;
+    PyObject **items;
+    if (bpy_pop(c, 1 + e->count, &items)) return;
+    PyObject *made = PyObject_CallFunctionObjArgs(e->type, items[0], NULL);
+    for (Py_ssize_t i = 0; i < e->count; i++) {
+        if (made && PyObject_SetAttrString(made, e->attributes[i], items[1 + i])) Py_CLEAR(made);
+    }
+    for (Py_ssize_t i = 0; i <= e->count; i++) Py_DECREF(items[i]);
+    if (made) {
+        PyErr_SetObject(e->type, made);
+        Py_DECREF(made);
+    }
 }
 
 static PyObject *bpy_finish(bpy_call *c) {
@@ -95,7 +138,9 @@ static PyObject *bpy_finish(bpy_call *c) {
         PyErr_Clear();
         PyErr_Format(bpy_trap_error, "%s", strncmp(why, "trap: ", 6) ? why : why + 6);
     } else if (!c->failed) {
-        if (c->count == 1) {
+        if (c->raising) {
+            bpy_raise(c);
+        } else if (c->count == 1) {
             out = c->stack[--c->count];
         } else {
             PyErr_SetString(PyExc_SystemError, "blood-python: no single result");
@@ -142,8 +187,8 @@ BPY_BULK(bpy_floats, double, PyFloat_FromDouble)
 #define BPY_GATHER(CX, N, MAKE, SET)                                                               \
     do {                                                                                           \
         Py_ssize_t n = (Py_ssize_t)(N);                                                            \
-        PyObject **items = bpy_pop(CX, n);                                                         \
-        if (!items) return;                                                                        \
+        PyObject **items;                                                                          \
+        if (bpy_pop(CX, n, &items)) return;                                                        \
         PyObject *out = MAKE;                                                                      \
         for (Py_ssize_t i = 0; i < n; i++) {                                                       \
             if (out) {                                                                             \
@@ -156,10 +201,6 @@ BPY_BULK(bpy_floats, double, PyFloat_FromDouble)
     } while (0)
 
 BPY_LOCAL void bpy_list(uint64_t cx, uint64_t count) {
-    if (!count) {
-        bpy_push(CALL, CALL->failed ? NULL : PyList_New(0));
-        return;
-    }
     BPY_GATHER(CALL, count, PyList_New(n), PyList_SetItem);
 }
 
@@ -196,21 +237,7 @@ BPY_LOCAL void bpy_object(uint64_t cx, uint64_t class, uint64_t handle) {
     bpy_push(CALL, (PyObject *)o);
 }
 
-BPY_LOCAL void bpy_fail(uint64_t cx, uint64_t error) {
-    bpy_error_kind *e = &bpy_errors[error];
-    PyObject **items = bpy_pop(CALL, 1 + e->count);
-    if (!items) return;
-    PyObject *made = PyObject_CallFunctionObjArgs(e->type, items[0], NULL);
-    for (Py_ssize_t i = 0; i < e->count; i++) {
-        if (made && PyObject_SetAttrString(made, e->attributes[i], items[1 + i])) Py_CLEAR(made);
-    }
-    for (Py_ssize_t i = 0; i <= e->count; i++) Py_DECREF(items[i]);
-    if (made) {
-        PyErr_SetObject(e->type, made);
-        Py_DECREF(made);
-    }
-    CALL->failed = 1;
-}
+BPY_LOCAL void bpy_fail(uint64_t cx, uint64_t error) { CALL->raising = &bpy_errors[error]; }
 
 BPY_LOCAL void bpy_unusable(uint64_t cx, uint64_t class) {
     bpy_attach(CALL);
@@ -228,6 +255,7 @@ BPY_LOCAL void bpy_too_many(uint64_t cx, uint64_t class) {
 static void bpy_dealloc(PyObject *self) {
     PyTypeObject *type = Py_TYPE(self);
     bpy_instance *o = (bpy_instance *)self;
+    bpy_watch();
     for (bpy_class_kind *k = bpy_classes; k->name; k++) {
         if (k->type == type) k->drop(o->handle);
     }
@@ -405,34 +433,48 @@ static inline int bpy_as_text(const bpy_signature *s, Py_ssize_t i, PyObject *o,
     return 0;
 }
 
-/* `codes` are the struct-module letters for this element type. The size of some varies by
-   platform, so the item size decides between them. */
-static int bpy_as_buffer(const bpy_signature *s, Py_ssize_t i, PyObject *o, const char *want,
-                         const char *codes, Py_ssize_t size, int writable, bpy_slice *out) {
-    int flags = PyBUF_C_CONTIGUOUS | PyBUF_FORMAT | (writable ? PyBUF_WRITABLE : 0);
-    if (PyObject_GetBuffer(o, &out->view, flags)) {
+static int bpy_as_bytes(const bpy_signature *s, Py_ssize_t i, PyObject *o, int writable,
+                        bpy_slice *out) {
+    const char *want = writable ? "a writable bytes-like object" : "a bytes-like object";
+    if (!PyObject_CheckBuffer(o)) return bpy_wrong(s, i, want, o);
+    if (PyObject_GetBuffer(o, &out->view, writable ? PyBUF_WRITABLE : PyBUF_SIMPLE)) {
         if (!PyErr_ExceptionMatches(PyExc_BufferError)) return -1;
         PyErr_Clear();
-        PyErr_Format(PyExc_TypeError, "%s() argument '%s' must be a %scontiguous buffer",
-                     s->function, s->names[i], writable ? "writable, " : "");
+        PyErr_Format(PyExc_TypeError, "%s() argument '%s' must be %s, in one piece", s->function,
+                     s->names[i], want);
         return -1;
     }
     out->viewed = 1;
-    const char *format = out->view.format ? out->view.format : "B";
+    out->data = out->view.buf;
+    out->count = (size_t)out->view.len;
+    return 0;
+}
+
+/* Whether Blood can read this buffer as it is. `codes` are the struct-module letters for the
+   element type. The size of some varies by platform, so the item size decides between them. */
+static int bpy_fits(const Py_buffer *view, const char *codes, Py_ssize_t size) {
+    const char *format = view->format ? view->format : "B";
     if (*format == '@' || *format == '=' || *format == '<') format++;
-    if (!*format || format[1] || !strchr(codes, *format) || out->view.itemsize != size) {
-        PyErr_Format(PyExc_TypeError, "%s() argument '%s' must be %s, not a buffer of '%s'",
-                     s->function, s->names[i], want, out->view.format ? out->view.format : "B");
-        return -1;
+    return *format && !format[1] && strchr(codes, *format) && view->itemsize == size &&
+           view->ndim == 1 && PyBuffer_IsContiguous(view, 'C') &&
+           (!view->len || (uintptr_t)view->buf % (size_t)size == 0);
+}
+
+static inline int bpy_as_writable(const bpy_signature *s, Py_ssize_t i, PyObject *o,
+                                  const char *want, const char *codes, Py_ssize_t size,
+                                  bpy_slice *out) {
+    if (!PyObject_CheckBuffer(o)) return bpy_wrong(s, i, want, o);
+    if (PyObject_GetBuffer(o, &out->view, PyBUF_FULL)) {
+        if (!PyErr_ExceptionMatches(PyExc_BufferError)) return -1;
+        PyErr_Clear();
+        return bpy_wrong(s, i, want, o);
     }
-    if (out->view.ndim != 1) {
-        PyErr_Format(PyExc_TypeError, "%s() argument '%s' must have one dimension, not %d",
-                     s->function, s->names[i], out->view.ndim);
-        return -1;
-    }
-    if (!out->view.len) return 0; /* An empty buffer may point anywhere. */
-    if ((uintptr_t)out->view.buf % (size_t)size) {
-        PyErr_Format(PyExc_TypeError, "%s() argument '%s' isn't aligned", s->function, s->names[i]);
+    out->viewed = 1;
+    if (!bpy_fits(&out->view, codes, size)) {
+        PyErr_Format(PyExc_TypeError,
+                     "%s() argument '%s' must be %s, not one of '%s' with %d dimension(s)",
+                     s->function, s->names[i], want, out->view.format ? out->view.format : "B",
+                     out->view.ndim);
         return -1;
     }
     out->data = out->view.buf;
@@ -440,26 +482,39 @@ static int bpy_as_buffer(const bpy_signature *s, Py_ssize_t i, PyObject *o, cons
     return 0;
 }
 
-static inline int bpy_as_bytes(const bpy_signature *s, Py_ssize_t i, PyObject *o, bpy_slice *out) {
-    if (!PyObject_CheckBuffer(o)) return bpy_wrong(s, i, "a bytes-like object", o);
-    return bpy_as_buffer(s, i, o, "a bytes-like object", "Bbc", 1, 0, out);
-}
-
-static inline int bpy_as_writable(const bpy_signature *s, Py_ssize_t i, PyObject *o,
-                                  const char *want, const char *codes, Py_ssize_t size,
-                                  bpy_slice *out) {
-    if (!PyObject_CheckBuffer(o)) return bpy_wrong(s, i, want, o);
-    return bpy_as_buffer(s, i, o, want, codes, size, 1, out);
-}
-
-/* Borrows a buffer of numbers, or copies any other sequence. `convert` checks and stores one. */
+/* Borrows a buffer of these numbers, or copies any other sequence. `convert` checks and stores
+   one number. */
 typedef int (*bpy_convert)(const bpy_signature *, Py_ssize_t, PyObject *, void *);
 
 static inline int bpy_as_numbers(const bpy_signature *s, Py_ssize_t i, PyObject *o,
                                  const char *want, const char *codes, Py_ssize_t size,
                                  bpy_convert convert, bpy_slice *out) {
-    if (PyObject_CheckBuffer(o)) return bpy_as_buffer(s, i, o, want, codes, size, 0, out);
-    if (!PySequence_Check(o) || PyUnicode_Check(o)) return bpy_wrong(s, i, want, o);
+    /* Bytes are a sequence of numbers too, but packed values are the likelier meaning. */
+    if (PyUnicode_Check(o) || PyBytes_Check(o) || PyByteArray_Check(o)) {
+        return bpy_wrong(s, i, want, o);
+    }
+    if (PyObject_CheckBuffer(o)) {
+        if (!PyObject_GetBuffer(o, &out->view, PyBUF_FULL_RO)) {
+            if (bpy_fits(&out->view, codes, size)) {
+                out->viewed = 1;
+                out->data = out->view.buf;
+                out->count = (size_t)(out->view.len / size);
+                return 0;
+            }
+            int dimensions = out->view.ndim;
+            PyBuffer_Release(&out->view);
+            if (dimensions != 1) {
+                PyErr_Format(PyExc_TypeError, "%s() argument '%s' must have one dimension, not %d",
+                             s->function, s->names[i], dimensions);
+                return -1;
+            }
+        } else if (PyErr_ExceptionMatches(PyExc_BufferError)) {
+            PyErr_Clear();
+        } else {
+            return -1;
+        }
+    }
+    if (!PySequence_Check(o)) return bpy_wrong(s, i, want, o);
     Py_ssize_t n = PySequence_Size(o);
     if (n < 0) return -1;
     if (n > PY_SSIZE_T_MAX / size || !(out->copy = PyMem_Malloc((size_t)(n ? n * size : 1)))) {
@@ -510,8 +565,20 @@ static inline int bpy_store_double(const bpy_signature *s, Py_ssize_t i, PyObjec
 static inline int bpy_store_float(const bpy_signature *s, Py_ssize_t i, PyObject *o, void *to) {
     double v;
     if (bpy_as_float(s, i, o, &v)) return -1;
+    if (isfinite(v) && isinf((float)v)) return bpy_range(s, i, "32 bits");
     *(float *)to = (float)v;
     return 0;
+}
+
+/* Blood may assume that nothing else reads or writes a slice that it can change. */
+static inline int bpy_apart(const bpy_signature *s, Py_ssize_t i, const bpy_slice *a, Py_ssize_t k,
+                            const bpy_slice *b) {
+    if (!a->viewed || !b->viewed || !a->view.len || !b->view.len) return 0;
+    uintptr_t at = (uintptr_t)a->view.buf, other = (uintptr_t)b->view.buf;
+    if (at >= other + (uintptr_t)b->view.len || other >= at + (uintptr_t)a->view.len) return 0;
+    PyErr_Format(PyExc_ValueError, "%s() arguments '%s' and '%s' share memory", s->function,
+                 s->names[i], s->names[k]);
+    return -1;
 }
 
 /* Joins a sequence of strings end to end, and notes where each one stops. */

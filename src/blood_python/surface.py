@@ -5,7 +5,16 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
-from .signature import Field, Function, Param, Type, parse_enum, parse_function, parse_struct
+from .signature import (
+    Field,
+    Function,
+    Param,
+    Type,
+    parse_declaration,
+    parse_enum,
+    parse_function,
+    parse_struct,
+)
 
 SIGNED = {"i8": 8, "i16": 16, "i32": 32, "i64": 64}
 UNSIGNED = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
@@ -13,8 +22,9 @@ FLOATS = {"f32": 32, "f64": 64}
 NUMBERS = SIGNED | UNSIGNED | FLOATS
 SCALARS = {*NUMBERS, "bool"}
 BYTE_BUFFERS = {"bytes.Bytes", "std.bytes.Bytes"}
-SHOW = re.compile(r"@derive\([^)]*\bShow\b")
-DEFAULT_LAYER = re.compile(r"\bservice\s+[\w.]+\s+default\s+([\w.]+)")
+TEST_FILE = re.compile(r"(^|_)(tests|spec)\.blood$")
+STRUCT_SEQUENCE = {"n_fields", "n_sequence_fields", "n_unnamed_fields"}
+"""What CPython itself stores on the type that records become."""
 
 UNIT = Type("tuple")
 TEXT = Type("str")
@@ -66,6 +76,7 @@ class Error:
 
 @dataclass(frozen=True)
 class Callee:
+    id: int
     path: str
     name: str
     doc: str
@@ -125,31 +136,40 @@ class Reader:
         self.shows = shows
         self.surface = Surface(namespace)
         self.known: dict[str, dict] = {}
-        self.names = {name: "blood-python" for name in ("BloodError", "TrapError")}
+        self.names = {n: ("exception", "blood-python") for n in ("BloodError", "TrapError")}
+        self.open: list[str] = []
+        """The records and errors being read, to notice one that contains itself."""
+        self.callees = 0
+
+    def fetch(self, names: list[str]) -> None:
+        if missing := [n for n in dict.fromkeys(names) if n not in self.known]:
+            found = self.show(missing)
+            self.known |= {n: found.get(n, {}) for n in missing}
 
     def lookup(self, name: str, scope: str) -> tuple[str, dict] | None:
-        candidates = [f"{scope}.{name}", name, f"std.{name}"]
-        missing = [c for c in candidates if c not in self.known]
-        if missing:
-            found = self.show(missing)
-            self.known |= {c: found.get(c, {}) for c in missing}
+        """Finds `name` as code inside `scope` would: the innermost namespace wins."""
+        candidates = spellings(name, scope)
+        self.fetch(candidates)
         return next(((c, self.known[c]) for c in candidates if self.known[c]), None)
 
-    def claim(self, name: str, path: str) -> str:
-        check_name(name, path)
-        other = self.names.setdefault(name, path)
-        if other != path:
-            raise Unsupported(f"`{path}` can't be `{name}` in Python: {other} already uses that")
-        return name
+    def claim(self, name: str, path: str, role: str) -> str:
+        """Reserves a public name. One Blood type can't be two things in Python."""
+        check_public(name, path)
+        other = self.names.setdefault(name, (role, path))
+        if other == (role, path):
+            return name
+        if other[1] == path:
+            raise Unsupported(f"`{path}` is used as {other[0]} and as {role}. Use two types")
+        raise Unsupported(f"`{path}` can't be `{name}` in Python: `{other[1]}` already uses that")
 
     def layer(self, need: str, scope: str, where: str) -> str:
         if need == "std.tasks.Tasks":
             return "std.tasks.PoolTasks"
         found = self.lookup(need, scope)
-        default = DEFAULT_LAYER.search(found[1]["text"]) if found else None
+        default = parse_declaration(found[1]["text"]).default if found else None
         if not default:
             raise Unsupported(f"{where}: needs `{need}`, which has no default. Provide it inside")
-        return default.group(1)
+        return default
 
     def resolve(
         self, kind: Type, scope: str, where: str, result: bool, nested: bool = False
@@ -159,9 +179,9 @@ class Reader:
         def inner(t: Type) -> Type:
             return self.resolve(t, scope, where, result, nested=True)
 
-        if kind.name in SCALARS or kind in (TEXT, UNIT):
+        if kind.name in SCALARS or kind == TEXT or (kind == UNIT and result):
             return kind
-        if kind.name in BYTE_BUFFERS and result:
+        if kind.name in BYTE_BUFFERS:
             return replace(BYTES, args=(Type("std.bytes.Bytes"),))
         if kind.name in ("slice", "Vec"):
             element = kind.args[0]
@@ -171,12 +191,14 @@ class Reader:
                 raise Unsupported(f"{where}: a list of `{element}` can't be an argument yet")
             return Type(kind.name, (inner(element),))
         if kind.name == "Option":
-            if not result and kind.args[0].name == "Option":
+            if kind.args[0].name == "Option" or kind.args[0] == UNIT:
                 raise Unsupported(f"{where}: Python can't tell the two `None`s of `{kind}` apart")
             return Type("Option", (inner(kind.args[0]),))
         if kind.name == "tuple" and result:
             return Type("tuple", tuple(map(inner, kind.args)))
-        if kind.args or kind.name == "tuple":
+        if kind.name == "tuple":
+            raise Unsupported(f"{where}: `{kind}` can't be an argument yet")
+        if kind.args:
             raise Unsupported(f"{where}: `{kind}` has no Python form yet")
         path = self.named(kind.name, scope, where, result)
         if nested and path in self.surface.classes:
@@ -188,26 +210,26 @@ class Reader:
         if found is None:
             raise Unsupported(f"{where}: can't find the type `{name}`")
         path, item = found
-        text = item["text"]
-        if re.search(r"\benum\s", text):
-            self.choice(path, text, where)
-        elif re.search(r"\bstruct\s", text):
+        declared = parse_declaration(item["text"]).kind
+        if declared == "enum":
+            self.choice(path, item["text"], where)
+        elif declared == "struct":
             if not result:
                 raise Unsupported(f"{where}: a `{name}` can't be an argument yet")
             if path not in self.surface.classes:
-                self.record(path, text, item.get("doc", ""), where)
+                self.record(path, item["text"], item.get("doc", ""), where)
         else:
             raise Unsupported(f"{where}: `{name}` has no Python form yet")
         return path
 
     def choice(self, path: str, text: str, where: str) -> None:
-        if path in self.surface.choices:
-            return
-        variants = parse_enum(text)
-        if any(carries for _, carries in variants):
-            raise Unsupported(f"{where}: `{path}` has variants that carry data")
-        name = self.claim(leaf(path), path)
-        self.surface.choices[path] = Choice(path, name, tuple(v for v, _ in variants))
+        if path not in self.surface.choices:
+            variants = parse_enum(text)
+            if any(carries for _, carries in variants):
+                raise Unsupported(f"{where}: `{path}` has variants that carry data")
+            check_words(path, variants)
+            name = self.claim(leaf(path), path, "a set of strings")
+            self.surface.choices[path] = Choice(path, name, tuple(v for v, _ in variants))
 
     def record(self, path: str, text: str, doc: str, where: str) -> None:
         if path in self.surface.records:
@@ -218,14 +240,27 @@ class Reader:
                 f"{where}: `{path}` has the private field `{private}`. Return a struct whose "
                 f"fields are all `pub`, or declare it in this package to make it a class"
             )
-        scope = path.rpartition(".")[0]
-        full = tuple(self.field(f, scope, path) for f in fields)
-        self.surface.records[path] = Record(path, self.claim(leaf(path), path), doc, full)
+        name = self.claim(leaf(path), path, "a result")
+        full = self.fields(path, fields, STRUCT_SEQUENCE)
+        self.surface.records[path] = Record(path, name, doc, full)
 
-    def field(self, f: Field, scope: str, path: str) -> Field:
-        where = f"{path}.{f.name}"
-        check_name(f.name, where)
-        return replace(f, type=self.resolve(f.type, scope, where, True, nested=True))
+    def fields(self, path: str, fields: list[Field], reserved: set[str]) -> tuple[Field, ...]:
+        """The fields of a record or an error, which become attributes."""
+        if path in self.open:
+            raise Unsupported(f"`{path}` contains itself, which has no Python form yet")
+        self.open.append(path)
+        try:
+            full = []
+            for f in fields:
+                where = f"{path}.{f.name}"
+                check_name(f.name, where)
+                if f.name in reserved or f.name.startswith("__"):
+                    raise Unsupported(f"{where}: Python uses `{f.name}` itself here. Rename it")
+                kind = self.resolve(f.type, path, where, True, nested=True)
+                full.append(replace(f, type=kind))
+            return tuple(full)
+        finally:
+            self.open.pop()
 
     def error(self, name: str, scope: str, where: str) -> Error:
         found = self.lookup(name, scope)
@@ -235,26 +270,26 @@ class Reader:
         if path in self.surface.errors:
             return self.surface.errors[path]
         text = item["text"]
-        fields: list[Field] = []
+        declared = parse_declaration(text)
+        fields: tuple[Field, ...] = ()
         variants: list[tuple[str, bool]] = []
-        if re.search(r"\benum\s", text):
+        python = self.claim(leaf(path), path, "an exception")
+        if declared.kind == "enum":
             variants = parse_enum(text)
+            check_words(path, variants)
         else:
-            inside = path.rpartition(".")[0]
-            for f in parse_struct(text):
-                if f.public:
-                    fields.append(self.field(f, inside, path))
-        shows = bool(SHOW.search(text)) or self.shows(path)
-        python = self.claim(leaf(path), path)
-        error = Error(path, python, item.get("doc", ""), tuple(fields), tuple(variants), shows)
+            public = [f for f in parse_struct(text) if f.public]
+            fields = self.fields(path, public, set(dir(Exception)))
+        shows = "Show" in declared.derives or self.shows(path)
+        error = Error(path, python, item.get("doc", ""), fields, tuple(variants), shows)
         self.surface.errors[path] = error
         return error
 
     def callee(self, path: str, item: dict, function: Function, owner: str | None) -> Callee:
-        scope = self.surface.namespace
+        scope = path.rpartition(".")[0]
         params = list(function.params)
         receiver = None
-        if owner and params and params[0].type == Type(leaf(owner)):
+        if owner and params and self.is_type(params[0].type, owner, scope):
             receiver = params.pop(0)
             if receiver.mode == "move":
                 raise Unsupported(f"{path}: takes `{leaf(owner)}` by `move`, which would end it")
@@ -262,12 +297,11 @@ class Reader:
         for p in params:
             where = f"{path}, parameter `{p.name}`"
             check_name(p.name, where)
-            kind = self.resolve(p.type, scope, where, False)
             if p.mode == "mut" and not (p.type.name == "slice" and p.type.args[0].name in NUMBERS):
                 raise Unsupported(f"{where}: `mut` works only for a slice of numbers")
             if p.type.name == "Option" and p.default not in (None, ".None", "Option.None"):
                 raise Unsupported(f"{where}: an `Option` can only default to `.None`")
-            full.append(replace(p, type=kind))
+            full.append(replace(p, type=self.resolve(p.type, scope, where, False)))
         optional = False
         for p in full:
             if optional and p.default is None:
@@ -280,9 +314,44 @@ class Reader:
         error = self.error(function.fails[0], scope, path) if function.fails else None
         layers = tuple(self.layer(need, scope, path) for need in function.needs)
         returns = self.resolve(function.returns, scope, f"{path}, result", True)
-        name = leaf(path)
+        self.callees += 1
         doc = item.get("doc", "")
-        return Callee(path, name, doc, tuple(full), returns, layers, error, receiver)
+        return Callee(
+            self.callees, path, leaf(path), doc, tuple(full), returns, layers, error, receiver
+        )
+
+    def is_type(self, kind: Type, path: str, scope: str) -> bool:
+        if kind.args or leaf(kind.name) != leaf(path):
+            return False
+        found = self.lookup(kind.name, scope)
+        return found is not None and found[0] == path
+
+
+def spellings(name: str, scope: str) -> list[str]:
+    """The full names that `name` could mean in `scope`, best first."""
+    out = []
+    while scope:
+        out.append(f"{scope}.{name}")
+        scope = scope.rpartition(".")[0]
+    return [*out, name, f"std.{name}"]
+
+
+def check_words(path: str, variants: list[tuple[str, bool]]) -> None:
+    seen: dict[str, str] = {}
+    for variant, _ in variants:
+        other = seen.setdefault(snake(variant), variant)
+        if other != variant:
+            raise Unsupported(
+                f"`{path}`: `{other}` and `{variant}` would both be '{snake(variant)}' in Python"
+            )
+
+
+def check_public(name: str, where: str) -> None:
+    check_name(name, where)
+    if name.startswith("_"):
+        raise Unsupported(f"{where}: Python treats names that start with `_` as private")
+    if name.startswith(("bpy_", "Bpy")):
+        raise Unsupported(f"{where}: names that start with `bpy_` or `Bpy` are for generated code")
 
 
 def check_name(name: str, where: str) -> None:
@@ -293,45 +362,57 @@ def check_name(name: str, where: str) -> None:
 
 
 def read(namespace: str, listing: list[dict], show: Show, shows: Callable[[str], bool]) -> Surface:
-    """`listing` is what `blood map --sig` says about the package."""
-    own = [
-        s
-        for s in listing
-        if s["visibility"] == "pub"
-        and s["name"].startswith(f"{namespace}.")
-        and not leaf(s["name"]).startswith(("bpy_", "Bpy"))
-    ]
+    """`listing` is what `blood map --sig` says about the package's own files."""
+    own = [s for s in listing if s["visibility"] == "pub" and not TEST_FILE.search(s["file"])]
     reader = Reader(namespace, show, shows)
     functions = [s["name"] for s in own if s["kind"] == "fn"]
-    structs = [s["name"] for s in own if s["kind"] == "struct"]
-    items = show(functions + structs)
-    reader.known |= items
+    structs = {s["name"] for s in own if s["kind"] == "struct"}
+    owners = {f.rpartition(".")[0] for f in functions}
+    parsed: dict[str, Function] = {}
     problems: list[str] = []
 
-    owners = {f.rpartition(".")[0] for f in functions}
-    for path in structs:
-        if path in owners:
-            name = reader.claim(leaf(path), path)
-            reader.surface.classes[path] = Class(path, name, items[path].get("doc", ""))
+    def attempt(step: Callable[[], None]) -> None:
+        try:
+            step()
+        except (Unsupported, ValueError) as problem:
+            if str(problem) not in problems:
+                problems.append(str(problem))
 
-    for path in functions:
-        item = items[path]
+    def parse(path: str) -> None:
+        if not path.startswith(f"{namespace}."):
+            raise Unsupported(f"{path}: is outside the package's namespace, `{namespace}`")
+        parsed[path] = parse_function(reader.known[path]["sig"])
+
+    def declare(path: str) -> None:
+        name = reader.claim(leaf(path), path, "a class")
+        reader.surface.classes[path] = Class(path, name, reader.known[path].get("doc", ""))
+
+    def add(path: str, function: Function) -> None:
         owner = path.rpartition(".")[0]
         cls = reader.surface.classes.get(owner)
-        try:
-            function = parse_function(item["sig"])
-            callee = reader.callee(path, item, function, owner if cls else None)
-            if cls is None:
-                reader.claim(callee.name, path)
-                reader.surface.functions.append(callee)
-            elif callee.receiver:
-                cls.methods.append(callee)
-            elif callee.name == "new" and callee.returns == Type(owner):
-                cls.new = callee
-            else:
-                cls.statics.append(callee)
-        except (Unsupported, ValueError) as problem:
-            problems.append(str(problem))
+        if cls is None:
+            reader.claim(leaf(path), path, "a function")
+        else:
+            check_public(leaf(path), path)
+        callee = reader.callee(path, reader.known[path], function, owner if cls else None)
+        if cls is None:
+            reader.surface.functions.append(callee)
+        elif callee.receiver:
+            cls.methods.append(callee)
+        elif callee.name == "new" and callee.returns == Type(owner):
+            cls.new = callee
+        else:
+            cls.statics.append(callee)
+
+    reader.fetch(functions + sorted(structs & owners))
+    for path in functions:
+        attempt(lambda path=path: parse(path))
+    # One question to Blood about every name the signatures mention, not one for each.
+    reader.fetch([n for path, f in parsed.items() for n in mentioned(f, path)])
+    for path in sorted(structs & owners):
+        attempt(lambda path=path: declare(path))
+    for path, function in parsed.items():
+        attempt(lambda path=path, function=function: add(path, function))
     if problems:
         raise Unsupported(
             "these public items have no Python form (make them `priv`, or change them):\n"
@@ -340,3 +421,19 @@ def read(namespace: str, listing: list[dict], show: Show, shows: Callable[[str],
     if not reader.surface.callees():
         raise Unsupported(f"`{namespace}` has no `pub fn` to offer Python")
     return reader.surface
+
+
+def mentioned(function: Function, path: str) -> list[str]:
+    """Every spelling of every type that a signature names."""
+    names = {*function.needs, *function.fails}
+
+    def collect(kind: Type) -> None:
+        if kind.name not in (*SCALARS, "str", "tuple", "slice", "Vec", "Option"):
+            names.add(kind.name)
+        for arg in kind.args:
+            collect(arg)
+
+    for kind in (*(p.type for p in function.params), function.returns):
+        collect(kind)
+    scope = path.rpartition(".")[0]
+    return [s for name in sorted(names) for s in spellings(name, scope)]

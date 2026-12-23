@@ -1,5 +1,7 @@
 import difflib
 import random
+import re
+from pathlib import Path
 
 import blood_diff
 import pytest
@@ -31,6 +33,27 @@ def test_apply():
     with pytest.raises(blood_diff.PatchError) as error:
         blood_diff.apply(OLD, "hello")
     assert error.value.line is None
+    assert blood_diff.apply(OLD, blood_diff.unified(OLD, OLD)) == OLD
+
+
+@pytest.mark.parametrize(
+    ("patch", "why", "line"),
+    [
+        ("@@ -1 +1 @@\n-hello\n", "shorter than its header", None),
+        ("@@ -1,2 +1,2 @@\n-hello\n+x\n-there\n", "shorter than its header", None),
+        ("@@ -1,1 +1,1 @@\n-hello\n+x\n+y\n", "line 4 .* doesn't match its header", 4),
+    ],
+)
+def test_hunks_that_do_not_match_their_header(patch, why, line):
+    with pytest.raises(blood_diff.PatchError, match=why) as error:
+        blood_diff.apply("hello\nthere\n", patch)
+    assert error.value.line == line
+
+
+def test_a_bad_hunk_header_names_its_line():
+    with pytest.raises(blood_diff.PatchError, match="line 3 of the patch") as error:
+        blood_diff.apply("a\nb\n", "--- a\n+++ b\n@@ nonsense @@\n-a\n+c\n")
+    assert error.value.line == 3
 
 
 def test_merge():
@@ -63,3 +86,21 @@ def test_random_texts_round_trip_and_agree_with_difflib_on_what_changed():
             ).get_matching_blocks()
         )
         assert blood_diff.stats(a, b).equal >= kept
+
+
+def test_conflict_styles():
+    texts = ("a\nmid\nz\n", "a\nsame\nours\nz\n", "a\nsame\ntheirs\nz\n")
+    merge = blood_diff.merge(*texts, style="merge").text
+    diff3 = blood_diff.merge(*texts, style="diff3").text
+    zdiff3 = blood_diff.merge(*texts, style="zdiff3").text
+    assert "|||||||" not in merge
+    assert "||||||| base\nmid\n" in diff3
+    assert diff3.count("same\n") == 2
+    assert "||||||| base\nmid\n" in zdiff3
+    assert zdiff3.startswith("a\nsame\n<<<<<<< ours\nours\n")
+
+
+def test_the_readme_example_runs(capsys):
+    readme = (Path(__file__).parents[1] / "README.md").read_text()
+    exec(re.search(r"```python\n(.*?)```", readme, re.DOTALL).group(1), {})
+    assert capsys.readouterr().out

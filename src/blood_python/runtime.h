@@ -1,6 +1,7 @@
 /* The tables that each package's generated file fills in, and `runtime.c` reads. */
 
 #include <limits.h>
+#include <math.h>
 #include <string.h>
 
 typedef struct {

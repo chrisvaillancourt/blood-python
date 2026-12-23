@@ -22,6 +22,11 @@ def build_wheel(project: Path, out: Path) -> Path:
 
 
 @pytest.fixture(scope="session")
+def make_wheel():
+    return build_wheel
+
+
+@pytest.fixture(scope="session")
 def wheel(tmp_path_factory) -> Path:
     return build_wheel(FIXTURE, tmp_path_factory.mktemp("wheel"))
 

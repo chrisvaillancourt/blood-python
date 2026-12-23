@@ -3,6 +3,8 @@
 import array
 import gc
 import inspect
+import os
+import subprocess
 import sys
 import threading
 import time
@@ -38,6 +40,14 @@ def test_floats_and_bools(fx):
     assert fx.echo_f64(0.1) == 0.1
     assert fx.echo_f64(3) == 3.0
     assert fx.echo_f32(0.5) == 0.5
+    assert fx.echo_f32(float("inf")) == float("inf")
+    assert fx.echo_f32(float("nan")) != fx.echo_f32(float("nan"))
+    assert fx.echo_f32(3.4028234e38) == pytest.approx(3.4028234e38)
+    for big in (1e100, -1e100, 3.5e38):
+        with pytest.raises(OverflowError, match="x"):
+            fx.echo_f32(big)
+        with pytest.raises(OverflowError, match="xs"):
+            fx.echo_f32s([big])
     assert fx.invert(True) is False
     assert fx.nothing() is None
 
@@ -84,6 +94,16 @@ def test_bytes_and_buffers(fx):
     assert fx.reverse_bytes(b"abc") == b"cba"
     assert fx.reverse_bytes(bytearray(b"abc")) == b"cba"
     assert fx.reverse_bytes(memoryview(b"abc")) == b"cba"
+    assert fx.reverse_bytes(array.array("H", [0x0201])) == b"\x02\x01"
+    assert fx.reverse_bytes(memoryview(b"abcd").cast("B", shape=[2, 2])) == b"dcba"
+    with pytest.raises(TypeError, match="in one piece"):
+        fx.reverse_bytes(memoryview(b"abcd")[::2])
+    assert fx.count_bytes(b"abc", bytearray(b"de")) == 5
+    data = bytearray(b"abc")
+    fx.zero(data)
+    assert data == bytes(3)
+    with pytest.raises(TypeError, match="writable"):
+        fx.zero(b"abc")
 
 
 def test_number_slices(fx):
@@ -93,10 +113,12 @@ def test_number_slices(fx):
     assert fx.sum_f64(array.array("d")) == 0.0
     assert fx.sum_i32(array.array("i", [-1, 5])) == 4
     assert fx.sum_i32((1, 2, 3)) == 6
+    assert fx.sum_f64(array.array("f", [1.0, 0.5])) == 1.5
+    assert fx.sum_f64(memoryview(array.array("d", [1.0, 2.0, 3.0]))[::2]) == 4.0
     with pytest.raises(TypeError, match="xs"):
-        fx.sum_f64(array.array("f", [1.0]))
+        fx.sum_i32(array.array("d", [1.0]))
     with pytest.raises(TypeError, match="xs"):
-        fx.sum_f64(memoryview(array.array("d", [1.0, 2.0, 3.0]))[::2])
+        fx.sum_f64(bytes(8))
     square = memoryview(bytes(32)).cast("d", shape=[2, 2])
     with pytest.raises(TypeError, match="one dimension, not 2"):
         fx.sum_f64(square)
@@ -114,6 +136,14 @@ def test_mutable_slices_write_through(fx):
         fx.double_in_place(memoryview(bytes(16)).cast("d"))
     with pytest.raises(TypeError):
         fx.double_in_place([1.0])
+    fx.add_into(xs, array.array("d", [1.0, 1.0]))
+    assert list(xs) == [3.0, 5.0]
+    with pytest.raises(ValueError, match="'into' and 'xs' share memory"):
+        fx.add_into(xs, xs)
+    with pytest.raises(ValueError, match="share memory"):
+        fx.add_into(memoryview(xs)[:1], memoryview(xs)[:1])
+    fx.add_into(memoryview(xs)[:1], memoryview(xs)[1:])
+    assert list(xs) == [8.0, 5.0]
 
 
 def test_text_lists(fx):
@@ -229,17 +259,56 @@ def test_one_object_shared_by_threads(fx):
 
 
 def test_other_threads_run_during_a_call(fx):
+    count = min(4, os.cpu_count() or 1)
+    if count == 1:
+        pytest.skip("needs two processors")
     rounds = 60_000_000
     started = time.perf_counter()
     fx.spin(rounds)
     alone = time.perf_counter() - started
-    threads = [threading.Thread(target=fx.spin, args=(rounds,)) for _ in range(4)]
+    threads = [threading.Thread(target=fx.spin, args=(rounds,)) for _ in range(count)]
     started = time.perf_counter()
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    assert time.perf_counter() - started < 2.5 * alone
+    assert time.perf_counter() - started < 0.75 * count * alone
+
+
+def test_finished_threads_leave_nothing_behind(site):
+    """In its own process, so memory that other tests used can't hide the growth."""
+    code = """
+import resource, sys, threading
+sys.path.insert(0, sys.argv[1])
+import blood_fixture as fx
+
+def peak():
+    used = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return used if sys.platform == "darwin" else used * 1024
+
+def work(boxes):
+    fx.join_words(["ab"] * 200)
+    boxes.pop()  # frees an object that another thread made
+
+def churn(count):
+    for _ in range(count):
+        counter = fx.Counter()
+        for word in ("a", "b", "c"):
+            counter.add(word)
+        boxes = [counter]
+        del counter
+        thread = threading.Thread(target=work, args=(boxes,))
+        thread.start()
+        thread.join()
+
+churn(500)
+before = peak()
+churn(3000)
+print((peak() - before) // 3000)
+"""
+    command = [sys.executable, "-I", "-c", code, str(site)]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=60, check=True)
+    assert int(done.stdout) < 1000
 
 
 def test_documentation_and_signatures(fx):
@@ -314,3 +383,40 @@ def test_the_error_kind_is_a_string(fx):
     with pytest.raises(fx.RepeatError) as error:
         fx.repeat("a", 1001)
     assert error.value.kind == "too_many"
+
+
+def test_names_that_could_clash(fx):
+    assert fx.picks("red", "blue", 3, ["a", "b"], 4) == ("red", "blue", 3, 2, 4)
+    assert fx.tally().count == 3
+    assert fx.tally().index == 4
+    assert fx.nothing_at_all() == ()
+    assert isinstance(fx.nothing_at_all(), fx.Nothing)
+    assert fx.list(5) == [5]
+    assert fx.Odd(cls=7).str() == "7"
+    assert fx.place(3) == (3,)
+    assert fx.cafe_or() == "café 255 1000.0"
+    assert str(inspect.signature(fx.cafe_or)) == "(text='café', mask=255, scale=1000.0)"
+
+
+def test_an_exception_may_use_the_object_that_failed(site):
+    """Creating the exception runs the program's code, which must not find the object locked."""
+    code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import blood_fixture as fx
+counter = fx.Counter(2)
+fx.RepeatError.__init__ = lambda self, message: print(counter.total())
+try:
+    counter.checked(0)
+except fx.RepeatError:
+    print("raised")
+"""
+    command = [sys.executable, "-I", "-c", code, str(site)]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=20, check=True)
+    assert done.stdout == "2\nraised\n"
+
+
+def test_match_statements(fx):
+    match fx.tally():
+        case fx.Tally(count, index):
+            assert (count, index) == (3, 4)

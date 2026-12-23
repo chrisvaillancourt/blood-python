@@ -14,6 +14,7 @@ TOKEN = re.compile(
 )
 OPEN = {"(": ")", "[": "]", "{": "}", "<": ">"}
 CLAUSES = {"needs", "fails", "requires", "ensures"}
+KINDS = {"struct", "enum", "service", "layer", "trait", "type", "fn"}
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,16 @@ class Reader:
         name = token.removeprefix("std.") if token.count(".") == 1 else token
         return Type(name, self.list(">") if self.accept("<") else ())
 
+    def attribute(self) -> tuple[str, str] | None:
+        """An `@name(...)`, if one comes next."""
+        if not self.accept("@"):
+            return None
+        name, inside = self.next(), ""
+        if self.accept("("):
+            inside = "" if self.peek() == ")" else self.expression({")"})
+            self.expect(")")
+        return name, inside
+
     def closed(self, token: str) -> tuple[()]:
         self.expect(token)
         return ()
@@ -173,6 +184,49 @@ def parse_function(text: str) -> Function:
     return Function(tuple(params), returns, needs, fails)
 
 
+@dataclass(frozen=True)
+class Declaration:
+    kind: str
+    """`struct`, `enum`, `service` and so on."""
+    derives: frozenset[str]
+    default: str | None = None
+    """What provides a service when nobody says."""
+
+
+def parse_declaration(text: str) -> Declaration:
+    reader = Reader(text)
+    derives: set[str] = set()
+    while reader.peek():
+        if attribute := reader.attribute():
+            if attribute[0] == "derive":
+                derives |= {d.strip().rpartition(".")[2] for d in attribute[1].split(",")}
+            continue
+        kind = reader.next()
+        if kind in KINDS:
+            reader.next()
+            default = reader.next() if kind == "service" and reader.accept("default") else None
+            return Declaration(kind, frozenset(derives), default)
+    raise ValueError(f"not a declaration: {text}")
+
+
+def parse_manifest(text: str) -> tuple[dict[str, str], int]:
+    """The fields of `Package { ... }` as source, and where to insert another one."""
+    reader = Reader(text)
+    while reader.peek() and not (reader.peek() == "Package" and reader.peek(1) == "{"):
+        reader.next()
+    reader.expect("Package")
+    reader.expect("{")
+    end = reader.tokens[reader.at - 1][2]
+    fields = {}
+    while not reader.accept("}"):
+        name = reader.next()
+        reader.expect(":")
+        fields[name] = reader.expression({",", "}"}, newline_stops=True)
+        end = reader.tokens[reader.at - 1][2]
+        reader.accept(",")
+    return fields, end
+
+
 def body(text: str, keyword: str) -> tuple[str, Reader]:
     """The text before `keyword`, and a reader placed inside the braces after it."""
     reader = Reader(text)
@@ -189,6 +243,8 @@ def parse_struct(text: str) -> list[Field]:
     _, reader = body(text, "struct")
     fields = []
     while not reader.accept("}"):
+        while reader.attribute():
+            pass
         public = False
         while reader.peek() in ("pub", "priv"):
             public = reader.next() == "pub"
@@ -207,6 +263,8 @@ def parse_enum(text: str) -> list[tuple[str, bool]]:
     _, reader = body(text, "enum")
     variants = []
     while not reader.accept("}"):
+        while reader.attribute():
+            pass
         name = reader.next()
         carries = reader.peek() in ("(", "{")
         if carries:

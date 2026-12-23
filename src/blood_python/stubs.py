@@ -1,35 +1,54 @@
 """Writes the package's `.pyi`, so editors and type checkers know the API."""
 
+import ast
+
 from .glue import python_default
 from .shim import base
 from .signature import Param, Type
-from .surface import BYTES, FLOATS, NUMBERS, TEXT, UNIT, Callee, Surface
+from .surface import (
+    BYTES,
+    FLOATS,
+    NUMBERS,
+    TEXT,
+    UNIT,
+    Callee,
+    Class,
+    Error,
+    Record,
+    Surface,
+    snake,
+)
 
 
 class Writer:
     def __init__(self, surface: Surface) -> None:
         self.surface = surface
+        self.taken = {name for name in exported(surface)}
+        for cls in surface.classes.values():
+            self.taken |= {c.name for c in cls.callees()}
+        for record in (*surface.records.values(), *surface.errors.values()):
+            self.taken |= {f.name for f in record.fields}
+
+    def builtin(self, name: str) -> str:
+        """A builtin's name, spelled so that a function called `list` can't hide it."""
+        return f"_builtins.{name}" if name in self.taken else name
 
     def result(self, kind: Type) -> str:
         name = kind.name
         if kind == UNIT:
             return "None"
         if name in FLOATS:
-            return "float"
+            return self.builtin("float")
         if name in NUMBERS:
-            return "int"
-        if name == "bool":
-            return "bool"
-        if kind == TEXT:
-            return "str"
-        if name == BYTES.name:
-            return "bytes"
+            return self.builtin("int")
+        if name == "bool" or kind in (TEXT, UNIT) or name == BYTES.name:
+            return self.builtin(name)
         if name in ("Vec", "slice"):
-            return f"list[{self.result(kind.args[0])}]"
+            return f"{self.builtin('list')}[{self.result(kind.args[0])}]"
         if name == "Option":
             return f"{self.result(kind.args[0])} | None"
         if name == "tuple":
-            return f"tuple[{', '.join(map(self.result, kind.args))}]"
+            return f"{self.builtin('tuple')}[{', '.join(map(self.result, kind.args))}]"
         for group in (self.surface.choices, self.surface.records, self.surface.classes):
             if name in group:
                 return group[name].name
@@ -37,91 +56,122 @@ class Writer:
 
     def argument(self, p: Param) -> str:
         kind = base(p)
-        if kind.name in ("Vec", "slice"):
-            element = kind.args[0]
-            buffer = p.mode == "mut"
-            text = "_Buffer" if buffer else f"_Sequence[{self.result(element)}]"
-            if not buffer and element != TEXT:
-                text += " | _Buffer"
-        elif kind.name == BYTES.name:
+        if kind.name == BYTES.name or p.mode == "mut":
             text = "_Buffer"
+        elif kind.name in ("Vec", "slice"):
+            text = f"_Sequence[{self.result(kind.args[0])}]"
+            if kind.args[0] != TEXT:
+                text += " | _Buffer"
         else:
             text = self.result(kind)
         return f"{text} | None" if p.type.name == "Option" else text
 
-    def function(self, c: Callee, name: str, first: list[str], returns: str, pad: str) -> str:
-        parts = list(first)
+    def function(self, c: Callee, name: str, first: str, returns: str, pad: str) -> list[str]:
+        parts = [first, "/"] if first else []
         for p in c.params:
             default = "" if p.default is None else f" = {python_default(p, self.surface)}"
             parts.append(f"{p.name}: {self.argument(p)}{default}")
         head = f"{pad}def {name}({', '.join(parts)}) -> {returns}:"
-        return head + (f"\n{doc(c.doc, pad + '    ')}" if c.doc else " ...")
+        return [head, *docstring(c.doc, pad + "    ")] if c.doc else [f"{head} ..."]
+
+    def error(self, error: Error) -> list[str]:
+        body = docstring(error.doc, "    ")
+        if error.variants:
+            body.append(f"    kind: {literal([snake(v) for v, _ in error.variants])}")
+        body += [f"    {f.name}: {self.result(f.type)}" for f in error.fields]
+        return ["", f"class {error.name}(BloodError):", *(body or ["    ..."])]
+
+    def record(self, record: Record) -> list[str]:
+        """What CPython calls a struct sequence: a tuple whose items also have names."""
+        items = ", ".join(self.result(f.type) for f in record.fields) or "()"
+        names = ", ".join(literal([f.name]) for f in record.fields) or "()"
+        out = [
+            "",
+            "@_final",
+            f"class {record.name}({self.builtin('tuple')}[{items}]):",
+            *docstring(record.doc, "    "),
+            f"    __match_args__: _ClassVar[{self.builtin('tuple')}[{names}]]",
+            "    def __new__(cls, items: _Iterable[object], /) -> _Self: ...",
+        ]
+        for f in record.fields:
+            out.append(f"    @{self.builtin('property')}")
+            out.append(f"    def {f.name}(self) -> {self.result(f.type)}: ...")
+        return out
+
+    def cls(self, cls: Class) -> list[str]:
+        out = ["", "@_final", f"class {cls.name}:", *docstring(cls.doc, "    ")]
+        if cls.new:
+            # Python passes the class by position, so any name that no parameter has will do.
+            first = "cls"
+            while first in {p.name for p in cls.new.params}:
+                first = f"_{first}"
+            out += self.function(cls.new, "__new__", first, cls.name, "    ")
+        else:
+            out.append("    def __new__(cls, no_constructor: _Never, /) -> _Self: ...")
+        for m in cls.methods:
+            out += self.function(m, m.name, "self", self.result(m.returns), "    ")
+        for m in cls.statics:
+            out.append(f"    @{self.builtin('staticmethod')}")
+            out += self.function(m, m.name, "", self.result(m.returns), "    ")
+        return out
 
 
-def doc(text: str, pad: str) -> str:
+def literal(words: list[str] | tuple[str, ...]) -> str:
+    return f"_Literal[{', '.join(map(repr, words))}]"
+
+
+def docstring(text: str, pad: str) -> list[str]:
+    if not text:
+        return []
     escaped = text.replace("\\", "\\\\").replace('"""', '\\"\\"\\"')
+    if escaped.endswith('"'):
+        escaped = f'{escaped[:-1]}\\"'
     lines = escaped.split("\n")
     if len(lines) == 1:
-        return f'{pad}"""{escaped}"""'
-    return "\n".join(
-        [f'{pad}"""{lines[0]}', *(pad + x if x else "" for x in lines[1:]), f'{pad}"""']
-    )
+        return [f'{pad}"""{escaped}"""']
+    return [f'{pad}"""{lines[0]}', *(pad + x if x else "" for x in lines[1:]), f'{pad}"""']
 
 
 def write(surface: Surface) -> str:
     w = Writer(surface)
     out = [
         "# Written by blood-python. Do not edit.",
-        "from collections.abc import Buffer as _Buffer, Sequence as _Sequence",
-        "from typing import Literal as _Literal, NamedTuple as _NamedTuple, final as _final",
+        "import builtins as _builtins",
+        "from collections.abc import Buffer as _Buffer, Iterable as _Iterable, "
+        "Sequence as _Sequence",
+        "from typing import ClassVar as _ClassVar, Literal as _Literal, Never as _Never, "
+        "Self as _Self, final as _final",
         "",
         f"__all__ = {exported(surface)!r}",
         "",
-    ]
-    out += aliases(surface)
-    out += [
+        *aliases(surface),
         "",
         "class BloodError(Exception):",
-        doc("Any error raised by this package's Blood code.", "    "),
+        *docstring("Any error raised by this package's Blood code.", "    "),
         "",
         "class TrapError(BloodError):",
-        doc("A check failed while Blood code ran, such as an index out of range.", "    "),
+        *docstring("A check failed while Blood code ran, such as an index out of range.", "    "),
     ]
     for error in surface.errors.values():
-        out += ["", f"class {error.name}(BloodError):"]
-        body = [doc(error.doc, "    ")] if error.doc else []
-        if error.variants:
-            from .surface import snake
-
-            words = ", ".join(repr(snake(v)) for v, _ in error.variants)
-            body.append(f"    kind: _Literal[{words}]")
-        body += [f"    {f.name}: {w.result(f.type)}" for f in error.fields]
-        out += body or ["    ..."]
+        out += w.error(error)
     for record in surface.records.values():
-        out += ["", f"class {record.name}(_NamedTuple):"]
-        out += [doc(record.doc, "    ")] if record.doc else []
-        out += [f"    {f.name}: {w.result(f.type)}" for f in record.fields]
+        out += w.record(record)
     for cls in surface.classes.values():
-        out += ["", "@_final", f"class {cls.name}:"]
-        body = [doc(cls.doc, "    ")] if cls.doc else []
-        if cls.new:
-            body.append(w.function(cls.new, "__new__", ["cls"], cls.name, "    "))
-        for m in cls.methods:
-            body.append(w.function(m, m.name, ["self", "/"], w.result(m.returns), "    "))
-        for m in cls.statics:
-            body.append("    @staticmethod")
-            body.append(w.function(m, m.name, [], w.result(m.returns), "    "))
-        out += body or ["    ..."]
+        out += w.cls(cls)
     for c in surface.functions:
-        out += ["", w.function(c, c.name, [], w.result(c.returns), "")]
-    return "\n".join(out) + "\n"
+        out += ["", *w.function(c, c.name, "", w.result(c.returns), "")]
+    return checked("\n".join(out) + "\n")
+
+
+def checked(source: str) -> str:
+    """A type checker drops the whole package over one syntax error, so look for one now."""
+    ast.parse(source)
+    compile(source, "<generated>", "exec", dont_inherit=True)
+    return source
 
 
 def aliases(surface: Surface) -> list[str]:
-    return [
-        f"type {c.name} = _Literal[{', '.join(map(repr, c.words))}]"
-        for c in surface.choices.values()
-    ]
+    return [f"type {c.name} = {literal(c.words)}" for c in surface.choices.values()]
 
 
 def compiled(surface: Surface) -> list[str]:
@@ -141,4 +191,4 @@ def package_init(surface: Surface) -> str:
         lines += ["from typing import Literal as _Literal", ""]
     lines += ["from ._native import (", *(f"    {n}," for n in compiled(surface)), ")", ""]
     lines += [*aliases(surface), "", f"__all__ = {exported(surface)!r}", ""]
-    return "\n".join(lines)
+    return checked("\n".join(lines))

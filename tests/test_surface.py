@@ -1,5 +1,6 @@
 """What gets refused, and whether the message says what to change."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -16,43 +17,61 @@ def problem(tmp_path: Path, code: str) -> str:
     return str(error.value)
 
 
-def test_every_problem_is_listed_at_once(tmp_path):
-    text = problem(
-        tmp_path,
-        """
-pub fn generic<T: std.Clone>(x: T) -> T { x.clone() }
-pub fn mapped() -> Map<str, u64> { Map.new() }
-@derive(std.Show) pub enum A { X }
+CASES = {
+    "generic functions": "pub fn f<T: std.Clone>(x: T) -> T { x.clone() }",
+    "`Map<str, u64>` has no Python form": "pub fn f() -> Map<str, u64> { Map.new() }",
+    "gather them in one enum": """@derive(std.Show) pub enum A { X }
 @derive(std.Show) pub enum B { X }
-pub fn two(n: u64) -> u64 fails { A, B } {
+pub fn f(n: u64) -> u64 fails { A, B } {
     if n == 1 { fail A.X }
     if n == 2 { fail B.X }
     n
+}""",
+    "private field `x`": "pub struct S { priv x: u64 }\npub fn f() -> S { S { x: 1 } }",
+    "variants that carry data": "pub enum E { Full(u64), Empty }\npub fn f() -> E { .Empty }",
+    "`from` is a Python keyword": "pub fn slice(from: u64) -> u64 { from }",
+    "Odd.is: `is` is a Python keyword": """pub struct Odd { priv n: u64 }
+pub fn Odd.is(o: Odd) -> u64 { o.n }""",
+    "inside another value": """pub struct T { priv n: u64 }
+pub fn T.new() -> T { T { n: 1 } }
+pub fn f() -> Vec<T> { [] }""",
+    "`TrapError`": "pub fn TrapError() -> u64 { 1 }",
+    "for generated code": "pub fn bpy_fun() -> u64 { 1 }",
+    "start with `_`": "pub fn __all__() -> u64 { 1 }",
+    "`HTTP` and `Http` would both be 'http'": """pub enum Mode { HTTP, Http }
+pub fn f() -> Mode { .Http }""",
+    "two `None`s": "pub fn f() -> Option<Option<u64>> { .None }",
+    "two `None`s of `Option<()>`": "pub fn f() -> Option<()> { .None }",
+    "as a result and as an exception": """@derive(std.Show) pub struct E { pub n: u64 }
+pub fn f() -> E { E { n: 1 } }
+pub fn g(n: u64) -> u64 fails { E } { if n == 0 { fail E { n } } else { n } }""",
+    "Python uses `n_fields` itself": """pub struct R { pub n_fields: u64 }
+pub fn f() -> R { R { n_fields: 1 } }""",
+    "Python uses `args` itself": """@derive(std.Show) pub struct E { pub args: u64 }
+pub fn f(n: u64) -> u64 fails { E } { if n == 0 { fail E { args: n } } else { n } }""",
+    "contains itself": """pub struct Node { pub children: Vec<Node> }
+pub fn f() -> Node { Node { children: [] } }""",
+    "`()` can't be an argument": "pub fn f(x: ()) -> u64 { let _ = x; 1 }",
+    "can only default to `.None`": "pub fn f(n: Option<u64> = .Some(8)) -> u64 { n ?? 1 }",
 }
-pub struct Shy { priv x: u64 }
-pub fn shy() -> Shy { Shy { x: 1 } }
-pub enum Loaded { Full(u64), Empty }
-pub fn loaded() -> Loaded { .Empty }
-pub fn slice(from: u64) -> u64 { from }
-pub fn many() -> Vec<Thing> { [] }
-pub struct Thing { priv n: u64 }
-pub fn Thing.new() -> Thing { Thing { n: 1 } }
-pub fn TrapError() -> u64 { 1 }
-pub fn fine() -> u64 { 1 }
-""",
-    )
-    for part in (
-        "generic functions",
-        "`Map<str, u64>`",
-        "gather them in one enum",
-        "private field `x`",
-        "variants that carry data",
-        "`from` is a Python keyword",
-        "inside another value",
-        "`TrapError`",
-    ):
-        assert part in text
+
+
+@pytest.mark.parametrize("message", CASES)
+def test_what_has_no_python_form_is_refused(tmp_path, message):
+    text = problem(tmp_path, f"{CASES[message]}\npub fn fine() -> u64 {{ 1 }}")
+    assert "no Python form" in text
+    assert message in text
     assert "fine" not in text
+
+
+def test_every_problem_is_listed_at_once(tmp_path):
+    text = problem(tmp_path, "pub fn a(x: ()) {}\npub fn b(x: ()) {}")
+    assert text.count("  - ") == 2
+
+
+def test_code_outside_the_namespace_is_refused(tmp_path):
+    (tmp_path / "other.blood").write_text("namespace other\n\npub fn lost() -> u64 { 1 }\n")
+    assert "other.lost: is outside" in problem(tmp_path, "pub fn found() -> u64 { 1 }")
 
 
 def test_a_blood_error_is_shown(tmp_path):
@@ -61,3 +80,19 @@ def test_a_blood_error_is_shown(tmp_path):
 
 def test_nothing_public(tmp_path):
     assert "no `pub fn`" in problem(tmp_path, "priv fn f() -> u64 { 1 }")
+
+
+def rebuild(project: Path, code: str) -> set[str]:
+    (project / "package.blood").write_text('Package { name: "again" }')
+    (project / "lib.blood").write_text(f"namespace again\n\n{code}\n")
+    stub = build(project).files["again/__init__.pyi"].decode()
+    return set(re.findall(r"^def (\w+)", stub, re.MULTILINE))
+
+
+def test_a_rebuild_follows_renames_and_new_files(tmp_path):
+    assert rebuild(tmp_path, "pub fn before() -> u64 { 1 }") == {"before"}
+    (tmp_path / "target").mkdir()
+    more = "namespace again\n\n/// Not an enum.\npub struct P { pub a: u64 }\n"
+    (tmp_path / "target/more.blood").write_text(more + "pub fn more() -> P { P { a: 1 } }\n")
+    (tmp_path / "lib_tests.blood").write_text("namespace again\n\npub fn helper() -> u64 { 1 }\n")
+    assert rebuild(tmp_path, "pub fn after() -> u64 { 1 }") == {"after", "more"}

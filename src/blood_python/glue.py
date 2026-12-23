@@ -1,8 +1,9 @@
 """Writes the C half that's particular to one package: tables, and a wrapper per function."""
 
+import ast
 import re
 
-from .shim import base, flat, is_given, symbol
+from .shim import base, is_given, symbol
 from .signature import Param
 from .surface import BYTES, NUMBERS, SIGNED, TEXT, UNSIGNED, Callee, Class, Error, Surface, snake
 
@@ -49,12 +50,15 @@ def python_default(p: Param, surface: Surface) -> str:
         return repr(snake(variant)) if known else "..."
     if p.type.name == "bool" and text in ("true", "false"):
         return text.capitalize()
-    number = re.fullmatch(r"(-?[0-9][0-9_]*(?:\.[0-9]+)?)(?:_?[iuf][0-9]+)?", text)
-    if p.type.name in NUMBERS and number:
-        return number.group(1)
-    if p.type == TEXT and re.fullmatch(r'"[^"\\$]*"', text):
-        return repr(text[1:-1])
-    return "..."
+    if p.type.name in NUMBERS:
+        suffixes = "[ui]" if "0x" in text else "[uif]"
+        text = re.sub(rf"_?{suffixes}(8|16|32|64)$", "", text)
+    elif p.type != TEXT or not re.fullmatch(r'"[^"\\$]*"', text):
+        return "..."
+    try:
+        return ascii(ast.literal_eval(text))
+    except (ValueError, SyntaxError):
+        return "..."
 
 
 def text_signature(c: Callee, surface: Surface, first: str = "") -> str:
@@ -82,7 +86,9 @@ def argument(p: Param, i: int, surface: Surface) -> tuple[str, str, list[str]]:
     if kind == TEXT:
         return variable, f"bpy_as_text(&s, {i}, v[{i}], &a{i})", passed
     if kind.name == BYTES.name:
-        return variable, f"bpy_as_bytes(&s, {i}, v[{i}], &a{i})", passed
+        if p.mode == "mut":
+            passed = [f"(void *)a{i}.data", f"a{i}.count"]
+        return variable, f"bpy_as_bytes(&s, {i}, v[{i}], {int(p.mode == 'mut')}, &a{i})", passed
     element = kind.args[0]
     if element == TEXT:
         read = f"bpy_as_texts(&s, {i}, v[{i}], &a{i})"
@@ -96,6 +102,12 @@ def argument(p: Param, i: int, surface: Surface) -> tuple[str, str, list[str]]:
     store = f"bpy_store_{STEMS[element.name]}"
     read = f'bpy_as_numbers(&s, {i}, v[{i}], {want}, "{codes}", {size}, {store}, &a{i})'
     return variable, read, passed
+
+
+def is_buffer(p: Param) -> bool:
+    """Whether Blood may read the argument where Python keeps it."""
+    kind = base(p)
+    return kind.name == BYTES.name or (kind.name in ("slice", "Vec") and kind.args[0] != TEXT)
 
 
 def wrapper(c: Callee, surface: Surface, cls: Class | None) -> str:
@@ -114,6 +126,10 @@ def wrapper(c: Callee, surface: Surface, cls: Class | None) -> str:
             passed.append(f"g{i}")
         passed += values
         reads.append(f"    if ({read}) goto done;")
+    buffers = [i for i, p in enumerate(c.params) if is_buffer(p)]
+    for i in (i for i in buffers if c.params[i].mode == "mut"):
+        for k in (k for k in buffers if k != i and (k > i or c.params[k].mode != "mut")):
+            reads.append(f"    if (bpy_apart(&s, {i}, &a{i}, {k}, &a{k})) goto done;")
     if constructs:
         head = f"static PyObject *py_{name}(PyTypeObject *type, PyObject *args, PyObject *kwargs)"
         sort, unused = "bpy_sort_new(&s, args, kwargs, v)", "type"
@@ -185,10 +201,9 @@ def tables(surface: Surface, module: str) -> list[str]:
         out.append(f"static const char *const attributes_{i}[] = {strings(names)};")
         name = quote(f"{module}.{e.name}")
         errors.append(f"    {{{name}, {quote(e.doc)}, attributes_{i}, {len(names)}, NULL}},")
-    for path, cls in surface.classes.items():
-        stem = flat(path)
-        out.append(f"static PyType_Spec spec_{stem};")
-        classes.append(f"    {{{quote(cls.name)}, &spec_{stem}, bpy_drop_{stem}, NULL}},")
+    for i, cls in enumerate(surface.classes.values()):
+        out.append(f"static PyType_Spec spec_{i};")
+        classes.append(f"    {{{quote(cls.name)}, &spec_{i}, bpy_drop{i}, NULL}},")
     return [
         *out,
         "static bpy_choice bpy_choices[] = {",
@@ -210,9 +225,8 @@ def tables(surface: Surface, module: str) -> list[str]:
     ]
 
 
-def class_type(path: str, cls: Class, surface: Surface, module: str) -> list[str]:
-    stem = flat(path)
-    slots = ["Py_tp_dealloc, (void *)bpy_dealloc", f"Py_tp_methods, methods_{stem}"]
+def class_type(at: int, cls: Class, surface: Surface, module: str) -> list[str]:
+    slots = ["Py_tp_dealloc, (void *)bpy_dealloc", f"Py_tp_methods, methods_{at}"]
     flags = "Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE"
     doc = cls.doc
     if cls.new:
@@ -223,15 +237,15 @@ def class_type(path: str, cls: Class, surface: Surface, module: str) -> list[str
         flags += " | Py_TPFLAGS_DISALLOW_INSTANTIATION"
     slots.append(f"Py_tp_doc, (void *){quote(doc)}")
     return [
-        f"static PyMethodDef methods_{stem}[] = {{",
+        f"static PyMethodDef methods_{at}[] = {{",
         *method_table([*cls.methods, *cls.statics], surface, cls),
         "};",
-        f"static PyType_Slot slots_{stem}[] = {{",
+        f"static PyType_Slot slots_{at}[] = {{",
         *(f"    {{{slot}}}," for slot in slots),
         "    {0, NULL},",
         "};",
-        f"static PyType_Spec spec_{stem} = {{{quote(f'{module}.{cls.name}')}, "
-        f"sizeof(bpy_instance), 0, {flags}, slots_{stem}}};",
+        f"static PyType_Spec spec_{at} = {{{quote(f'{module}.{cls.name}')}, "
+        f"sizeof(bpy_instance), 0, {flags}, slots_{at}}};",
         "",
     ]
 
@@ -250,9 +264,9 @@ def write(surface: Surface, module: str, header: str) -> str:
         "",
     ]
     out += [wrapper(c, surface, None) for c in surface.functions]
-    for path, cls in surface.classes.items():
+    for at, cls in enumerate(surface.classes.values()):
         out += [wrapper(c, surface, cls) for c in cls.callees()]
-        out += class_type(path, cls, surface, module)
+        out += class_type(at, cls, surface, module)
     return "\n".join(
         [
             *out,

@@ -19,17 +19,26 @@ pub fn stats(old: str, new: str) -> diff.Stats { diff.stats(diff.diff_lines(old,
 /// Why a patch didn't apply.
 pub struct PatchError {
     pub message: str
-    /// The line of the patch where it stopped, counting from 1.
+    /// The line of the patch at fault, counting from 1. `None` when no single line is.
     pub line: Option<u64>
 }
 
 /// Applies a unified diff of one file to `text`.
 ///
-/// Every context and deleted line must match exactly.
+/// Every context and deleted line must match exactly. An empty patch changes nothing.
 pub fn apply(text: str, patch: str) -> str fails { PatchError } {
+    if patch.is_empty() { return text.clone() }
     let out = try { diff.apply_unified(text, patch)? } catch {
         diff.PatchError.NotAPatch => fail PatchError { message: "this isn't a unified diff", line: .None }
-        diff.PatchError.BadHunk { at } => fail refused("this hunk header can't be read", at)
+        diff.PatchError.BadHunk { at } => {
+            let lines = patch.lines()
+            // `at` is past the last line when the patch ran out in the middle of a hunk.
+            if at >= lines.len() {
+                fail PatchError { message: "the last hunk is shorter than its header says", line: .None }
+            }
+            if lines[at].starts_with("@@") { fail refused("this hunk header can't be read", at) }
+            fail refused("the hunk doesn't match its header here", at)
+        }
         diff.PatchError.Mismatch { at } => fail refused("this line doesn't match the text", at)
         diff.PatchError.MultiFile { at } => fail refused("this starts a second file", at)
     }

@@ -2,7 +2,15 @@
 
 import pytest
 
-from blood_python.signature import Param, Type, parse_function, parse_struct, parse_type
+from blood_python.signature import (
+    Param,
+    Type,
+    parse_declaration,
+    parse_function,
+    parse_manifest,
+    parse_struct,
+    parse_type,
+)
 
 
 def test_types():
@@ -48,3 +56,30 @@ def test_structs():
     )
     assert [(f.name, f.public) for f in fields] == [("a", True), ("b", False), ("c", True)]
     assert fields[2].type == parse_type("(u8, u8)")
+
+
+def test_declarations_ignore_what_comments_and_attributes_say():
+    text = (
+        "namespace n;\n/// Not an enum. Has no @derive(Show).\n@repr(C, union)\n"
+        "@derive(std.Eq, Copy)\npub struct S { pub a: u64 }"
+    )
+    found = parse_declaration(text)
+    assert (found.kind, found.derives) == ("struct", {"Eq", "Copy"})
+    service = "/// A struct.\npub shareable service std.sys.Fs default std.sys.SystemFs {\n}"
+    assert parse_declaration(service).default == "std.sys.SystemFs"
+    assert parse_declaration("pub service Tasks {\n}").default is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'Package { name: "a" }',
+        'Package {\n    deps: [Dep { name: "b", x: [1] }]\n    name: "a", // the end }\n}\n// }',
+        'Package {\n    name: "a" // }\n    version: "1"\n}',
+    ],
+)
+def test_manifests(text):
+    fields, end = parse_manifest(text)
+    assert fields["name"] == '"a"'
+    again, _ = parse_manifest(f'{text[:end]},\n    extra: "x"{text[end:]}')
+    assert again == {**fields, "extra": '"x"'}

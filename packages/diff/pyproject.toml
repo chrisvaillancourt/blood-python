@@ -5,17 +5,12 @@ description = "Fast line diffs, patches and three-way merges, written in Blood"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Chris Vaillancourt" }]
 
 [build-system]
 requires = ["blood-python"]
 build-backend = "blood_python"
 
-[tool.uv.sources]
-blood-python = { path = "../.." }
-
 [tool.uv]
 cache-keys = [{ file = "pyproject.toml" }, { file = "**/*.blood" }, { file = "package.lock" }]
-
-[dependency-groups]
-dev = ["pytest>=9"]

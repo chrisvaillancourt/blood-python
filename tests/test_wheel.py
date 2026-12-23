@@ -1,11 +1,11 @@
 """The wheel itself: its tag, its metadata, and what a type checker makes of it."""
 
+import re
 import subprocess
 import sys
 import sysconfig
 import tarfile
 import zipfile
-from pathlib import Path
 
 import pytest
 
@@ -23,6 +23,11 @@ assert_type(fx.first_word("a"), str | None)
 assert_type(fx.runs(1)[0].kind, fx.Kind)
 assert_type(fx.div_rem(1, 2), tuple[int, int])
 assert_type(fx.Counter(1).add("a"), int)
+assert_type(fx.list(1), list[int])
+assert_type(fx.Odd(cls=1).str(), str)
+kind, start, note = fx.runs(1)[0]
+assert_type(start, int)
+fx.Tally((1, 2))
 fx.sum_f64([1.0, 2.0])
 fx.reverse_bytes(bytearray(b"x"))
 fx.kind_name("same")
@@ -33,6 +38,9 @@ import blood_fixture as fx
 fx.repeat(1)
 fx.kind_name("nope")
 fx.Counter().add()
+fx.Tally(1, 2)
+fx.tally()._asdict()
+fx.Token()
 """
 
 
@@ -63,7 +71,8 @@ def test_types(site, tmp_path):
     good = check_types(USER, site, tmp_path)
     assert good.returncode == 0, good.stdout
     bad = check_types(MISTAKES, site, tmp_path)
-    assert bad.stdout.count("error[") == 3, bad.stdout
+    wrong = {int(n) for n in re.findall(r"error\[.*\n\s*--> user\.py:(\d+)", bad.stdout)}
+    assert wrong == {4, 5, 6, 7, 8, 9}, bad.stdout
 
 
 def test_every_export_exists(fx):
@@ -71,15 +80,85 @@ def test_every_export_exists(fx):
     assert "Kind" in fx.__all__
 
 
-def test_sdist_holds_the_sources_and_builds(tmp_path, monkeypatch):
-    monkeypatch.chdir(Path(__file__).parent / "fixture")
+def test_the_binary_runs_on_the_macos_in_its_name(site):
+    if sys.platform != "darwin":
+        pytest.skip("macOS only")
+    library = next((site / "blood_fixture").glob("_native*"))
+    said = subprocess.run(["otool", "-l", library], capture_output=True, text=True, check=True)
+    assert re.findall(r"minos (\S+)", said.stdout) == ["15.0"]
+
+
+@pytest.fixture
+def project(tmp_path):
+    """A project with everything a wheel or an sdist has to carry, and things it must not."""
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "package.blood").write_text('Package { name: "ship" }')
+    (root / "lib.blood").write_text("namespace ship\n\npub fn main() -> u64 { 0 }\n")
+    (root / "pyproject.toml").write_text(
+        """[project]
+name = "ship"
+version = "1.0"
+readme = ".readme.md"
+license = "MIT"
+license-files = ["LICENSE"]
+
+[project.scripts]
+ship = "ship:main"
+
+[build-system]
+requires = ["blood-python"]
+build-backend = "blood_python"
+"""
+    )
+    (root / ".readme.md").write_text("# Ship")
+    (root / "LICENSE").write_text("Ours.")
+    (root / "notes.txt").write_text("private")
+    (root / "PKG-INFO").write_text("stale")
+    (root / "venv").mkdir()
+    (root / "venv/secrets.env").write_text("private")
+    return root
+
+
+def test_the_wheel_keeps_what_the_metadata_promises(project, tmp_path, make_wheel):
+    with zipfile.ZipFile(make_wheel(project, tmp_path)) as archive:
+        info = "ship-1.0.dist-info"
+        assert "ship = ship:main" in archive.read(f"{info}/entry_points.txt").decode()
+        assert archive.read(f"{info}/licenses/LICENSE") == b"Ours."
+        assert b"Anomaly" in archive.read(f"{info}/licenses/blood/LICENSE")
+        listed = re.findall(
+            r"^License-File: (.+)$", archive.read(f"{info}/METADATA").decode(), re.M
+        )
+        assert {f"{info}/licenses/{name}" for name in listed} == {
+            n for n in archive.namelist() if n.startswith(f"{info}/licenses/")
+        }
+
+
+def test_the_sdist_holds_only_what_a_build_needs_and_builds(
+    project, tmp_path, monkeypatch, make_wheel
+):
+    monkeypatch.chdir(project)
     name = blood_python.build_sdist(str(tmp_path))
     with tarfile.open(tmp_path / name) as archive:
-        names = archive.getnames()
-        assert not [n for n in names if "/." in n]
-        archive.extractall(tmp_path, filter="data")
-    assert "blood_fixture-1.2.3/lib.blood" in names
-    assert "blood_fixture-1.2.3/PKG-INFO" in names
+        members = archive.getmembers()
+        archive.extractall(tmp_path / "out", filter="data")
+    assert sorted(m.name.removeprefix("ship-1.0/") for m in members) == [
+        ".readme.md",
+        "LICENSE",
+        "PKG-INFO",
+        "lib.blood",
+        "package.blood",
+        "pyproject.toml",
+    ]
+    assert {(m.uid, m.gid, m.uname, m.gname, m.mtime) for m in members} == {(0, 0, "", "", 0)}
+    assert make_wheel(tmp_path / "out/ship-1.0", tmp_path).exists()
+
+
+def test_dynamic_metadata_is_refused(project, tmp_path, make_wheel):
+    settings = project / "pyproject.toml"
+    settings.write_text(settings.read_text().replace('version = "1.0"', 'dynamic = ["version"]'))
+    with pytest.raises(SystemExit, match="version"):
+        make_wheel(project, tmp_path)
 
 
 def test_staging_follows_deletions_and_keeps_the_cache(tmp_path):

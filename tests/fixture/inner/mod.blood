@@ -1,0 +1,6 @@
+namespace blood_fixture.inner
+
+pub struct Place { pub x: u64 }
+
+/// A function in a nested namespace, using a type from its own.
+pub fn place(x: u64) -> Place { Place { x } }
