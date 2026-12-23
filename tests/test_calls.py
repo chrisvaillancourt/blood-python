@@ -90,6 +90,7 @@ def test_number_slices(fx):
     assert fx.sum_f64(array.array("d", [1.5, 2.5])) == 4.0
     assert fx.sum_f64([1, 2.5]) == 3.5
     assert fx.sum_f64([]) == 0.0
+    assert fx.sum_f64(array.array("d")) == 0.0
     assert fx.sum_i32(array.array("i", [-1, 5])) == 4
     assert fx.sum_i32((1, 2, 3)) == 6
     with pytest.raises(TypeError, match="xs"):
@@ -265,3 +266,51 @@ def test_references_balance(fx):
             fx.join_words([*words, 1])
     assert before == (sys.getrefcount(text), sys.getrefcount(data), sys.getrefcount(words))
     data.append(1)  # a buffer left exported would refuse this
+
+
+def test_nested_results(fx):
+    assert fx.shapes(0) is None
+    first, second = fx.shapes(2)
+    assert first == ("s0", [(-1, 0.5)], None, [(0, "tag")], b"\x01\x02")
+    assert second.center.x == 2
+    assert isinstance(second.points[0], fx.Point)
+    assert fx.table(2) == [[0, 1], [1, 2]]
+
+
+def test_arguments_that_move(fx):
+    xs = array.array("d", [3.0, 1.0, 2.0])
+    assert fx.sorted_copy(xs) == [1.0, 2.0, 3.0]
+    assert list(xs) == [3.0, 1.0, 2.0]
+    assert fx.longest(["a", "ccc", "bb"]) == "ccc"
+    assert fx.glue("x", ["a", "b"], 3) == "xab3"
+    assert fx.glue("x", None) == "x?9"
+    with pytest.raises(TypeError, match=r"missing.*tail"):
+        fx.glue("x")
+
+
+def test_services(fx, tmp_path):
+    file = tmp_path / "f"
+    file.write_bytes(b"12345")
+    assert fx.file_size(str(file)) == 5
+    with pytest.raises(fx.ReadError) as error:
+        fx.file_size(str(tmp_path / "missing"))
+    assert error.value.kind == "failed"
+    assert fx.parallel_squares(5000) == [i * i for i in range(5000)]
+
+
+def test_other_ways_to_get_an_object(fx):
+    counter = fx.Counter.of_words(["a", "b"])
+    assert isinstance(counter, fx.Counter)
+    assert counter.total() == 2
+    assert fx.counter_or_fail(3).total() == 3
+    with pytest.raises(fx.RepeatError):
+        fx.counter_or_fail(0)
+    assert fx.token(9).id() == 9
+    with pytest.raises(TypeError, match="cannot create"):
+        fx.Token()
+
+
+def test_the_error_kind_is_a_string(fx):
+    with pytest.raises(fx.RepeatError) as error:
+        fx.repeat("a", 1001)
+    assert error.value.kind == "too_many"

@@ -158,3 +158,83 @@ pub fn spin(rounds: u64) -> u64 {
 }
 
 priv fn hidden() -> u64 { 1 }
+
+// Shapes that nest, and values that move.
+
+pub struct Point { pub x: i32, pub y: f32 }
+pub struct Shape {
+    pub name: str
+    pub points: Vec<Point>
+    pub center: Option<Point>
+    pub tags: Vec<(u64, str)>
+    pub raw: Vec<u8>
+}
+
+pub fn shapes(n: u64) -> Option<Vec<Shape>> {
+    if n == 0 { return .None }
+    let out: Vec<Shape> = []
+    for i in 0..n {
+        out.push(Shape {
+            name: "s$i"
+            points: [Point { x: -1, y: 0.5 }]
+            center: if i == 0 { .None } else { .Some(Point { x: 2, y: 1.5 }) }
+            tags: [(i, "tag")]
+            raw: [1, 2]
+        })
+    }
+    .Some(out)
+}
+pub fn table(rows: u64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for i in 0..rows { out.push([i, i + 1]) }
+    out
+}
+pub fn sorted_copy(move xs: Vec<f64>) -> Vec<f64> {
+    std.slice.sort_f64(mut xs)
+    xs
+}
+pub fn longest(words: Vec<str>) -> str {
+    let best: str = ""
+    for w in words { if w.len() > best.len() { best = w.clone() } }
+    best
+}
+pub fn glue(move head: str, tail: Option<[str]>, times: Option<u32> = .None) -> str {
+    match tail {
+        .Some(words) => { for w in words { head.push(w) } }
+        .None => { head.push("?") }
+    }
+    head.push("${times ?? 9}")
+    head
+}
+
+// Services.
+
+@derive(std.Show)
+pub enum ReadError { Failed }
+
+pub fn file_size(path: str) -> u64 needs { std.sys.Fs } fails { ReadError } {
+    let data = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => fail .Failed }
+    data.len()
+}
+pub fn parallel_squares(n: u64) -> Vec<u64> needs { std.tasks.Tasks } {
+    let items: Vec<u64> = []
+    for i in 0..n { items.push(i) }
+    std.tasks.par_map(items, { x => x * x })
+}
+
+// Other ways to get an object.
+
+pub fn Counter.of_words(words: [str]) -> Counter {
+    let c = Counter.new(0)
+    for w in words { let _ = c.add(w) }
+    c
+}
+pub fn counter_or_fail(start: u64) -> Counter fails { RepeatError } {
+    if start == 0 { fail .Empty }
+    Counter.new(start)
+}
+
+/// Has no constructor.
+pub struct Token { priv id: u64 }
+pub fn Token.id(t: Token) -> u64 { t.id }
+pub fn token(id: u64) -> Token { Token { id } }

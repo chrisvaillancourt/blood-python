@@ -40,11 +40,11 @@ class Writer:
         if kind.name in ("Vec", "slice"):
             element = kind.args[0]
             buffer = p.mode == "mut"
-            text = "Buffer" if buffer else f"Sequence[{self.result(element)}]"
+            text = "_Buffer" if buffer else f"_Sequence[{self.result(element)}]"
             if not buffer and element != TEXT:
-                text += " | Buffer"
+                text += " | _Buffer"
         elif kind.name == BYTES.name:
-            text = "Buffer"
+            text = "_Buffer"
         else:
             text = self.result(kind)
         return f"{text} | None" if p.type.name == "Option" else text
@@ -72,8 +72,8 @@ def write(surface: Surface) -> str:
     w = Writer(surface)
     out = [
         "# Written by blood-python. Do not edit.",
-        "from collections.abc import Buffer, Sequence",
-        "from typing import Literal, NamedTuple, final",
+        "from collections.abc import Buffer as _Buffer, Sequence as _Sequence",
+        "from typing import Literal as _Literal, NamedTuple as _NamedTuple, final as _final",
         "",
         f"__all__ = {exported(surface)!r}",
         "",
@@ -94,15 +94,15 @@ def write(surface: Surface) -> str:
             from .surface import snake
 
             words = ", ".join(repr(snake(v)) for v, _ in error.variants)
-            body.append(f"    kind: Literal[{words}]")
+            body.append(f"    kind: _Literal[{words}]")
         body += [f"    {f.name}: {w.result(f.type)}" for f in error.fields]
         out += body or ["    ..."]
     for record in surface.records.values():
-        out += ["", f"class {record.name}(NamedTuple):"]
+        out += ["", f"class {record.name}(_NamedTuple):"]
         out += [doc(record.doc, "    ")] if record.doc else []
         out += [f"    {f.name}: {w.result(f.type)}" for f in record.fields]
     for cls in surface.classes.values():
-        out += ["", "@final", f"class {cls.name}:"]
+        out += ["", "@_final", f"class {cls.name}:"]
         body = [doc(cls.doc, "    ")] if cls.doc else []
         if cls.new:
             body.append(w.function(cls.new, "__new__", ["cls"], cls.name, "    "))
@@ -119,7 +119,7 @@ def write(surface: Surface) -> str:
 
 def aliases(surface: Surface) -> list[str]:
     return [
-        f"type {c.name} = Literal[{', '.join(map(repr, c.words))}]"
+        f"type {c.name} = _Literal[{', '.join(map(repr, c.words))}]"
         for c in surface.choices.values()
     ]
 
@@ -138,7 +138,7 @@ def exported(surface: Surface) -> list[str]:
 def package_init(surface: Surface) -> str:
     lines = ["# Written by blood-python. Do not edit."]
     if surface.choices:
-        lines += ["from typing import Literal", ""]
+        lines += ["from typing import Literal as _Literal", ""]
     lines += ["from ._native import (", *(f"    {n}," for n in compiled(surface)), ")", ""]
     lines += [*aliases(surface), "", f"__all__ = {exported(surface)!r}", ""]
     return "\n".join(lines)

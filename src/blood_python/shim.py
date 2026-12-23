@@ -180,11 +180,6 @@ class Writer:
             body += lines
             passed.append(value)
         call = f"{c.path}({', '.join(passed)})"
-        layers = []
-        if any(n.startswith("std.sys.") for n in c.needs):
-            layers.append("std.sys.Host")
-        if "std.tasks.Tasks" in c.needs:
-            layers.append("std.tasks.PoolTasks")
         kept = "" if c.returns == UNIT else "let bpy_r = "
         inner = []
         if c.error:
@@ -202,14 +197,15 @@ class Writer:
             ]
         else:
             inner += [f"{kept}{call}", "BpyOut.open(cx)", *self.put(c.returns, "bpy_r", "")]
-        for layer in layers:
-            inner = [f"provide {{ {layer} }} {{", *(f"    {line}" for line in inner), "}"]
+        # Only an export without `needs` may provide a service, so this one provides `BpyOut` too.
         self.lines += [
             "",
             f'@export("{symbol(c)}")',
-            f"pub fn {symbol(c)}({', '.join(params)}) needs {{ BpyOut }} {{",
-            *body,
-            *(f"    {line}" for line in inner),
+            f"pub fn {symbol(c)}({', '.join(params)}) {{",
+            f"    provide {{ {', '.join(['BpyOut', *c.layers])} }} {{",
+            *(f"    {line}" for line in body),
+            *(f"        {line}" for line in inner),
+            "    }",
             "}",
         ]
 

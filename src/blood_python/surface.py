@@ -1,5 +1,6 @@
 """Works out what a Blood package offers Python, and refuses what has no Python form."""
 
+import keyword
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -13,6 +14,7 @@ NUMBERS = SIGNED | UNSIGNED | FLOATS
 SCALARS = {*NUMBERS, "bool"}
 BYTE_BUFFERS = {"bytes.Bytes", "std.bytes.Bytes"}
 SHOW = re.compile(r"@derive\([^)]*\bShow\b")
+DEFAULT_LAYER = re.compile(r"\bservice\s+[\w.]+\s+default\s+([\w.]+)")
 
 UNIT = Type("tuple")
 TEXT = Type("str")
@@ -69,7 +71,8 @@ class Callee:
     doc: str
     params: tuple[Param, ...]
     returns: Type
-    needs: tuple[str, ...]
+    layers: tuple[str, ...]
+    """What provides the services it needs."""
     error: Error | None
     receiver: Param | None = None
     """The object a method is called on."""
@@ -122,7 +125,7 @@ class Reader:
         self.shows = shows
         self.surface = Surface(namespace)
         self.known: dict[str, dict] = {}
-        self.names: dict[str, str] = {}
+        self.names = {name: "blood-python" for name in ("BloodError", "TrapError")}
 
     def lookup(self, name: str, scope: str) -> tuple[str, dict] | None:
         candidates = [f"{scope}.{name}", name, f"std.{name}"]
@@ -133,16 +136,28 @@ class Reader:
         return next(((c, self.known[c]) for c in candidates if self.known[c]), None)
 
     def claim(self, name: str, path: str) -> str:
+        check_name(name, path)
         other = self.names.setdefault(name, path)
         if other != path:
-            raise Unsupported(f"`{other}` and `{path}` would both be `{name}` in Python")
+            raise Unsupported(f"`{path}` can't be `{name}` in Python: {other} already uses that")
         return name
 
-    def resolve(self, kind: Type, scope: str, where: str, result: bool) -> Type:
+    def layer(self, need: str, scope: str, where: str) -> str:
+        if need == "std.tasks.Tasks":
+            return "std.tasks.PoolTasks"
+        found = self.lookup(need, scope)
+        default = DEFAULT_LAYER.search(found[1]["text"]) if found else None
+        if not default:
+            raise Unsupported(f"{where}: needs `{need}`, which has no default. Provide it inside")
+        return default.group(1)
+
+    def resolve(
+        self, kind: Type, scope: str, where: str, result: bool, nested: bool = False
+    ) -> Type:
         """`kind` with every name spelled in full, once it's known to have a Python form."""
 
         def inner(t: Type) -> Type:
-            return self.resolve(t, scope, where, result)
+            return self.resolve(t, scope, where, result, nested=True)
 
         if kind.name in SCALARS or kind in (TEXT, UNIT):
             return kind
@@ -163,7 +178,10 @@ class Reader:
             return Type("tuple", tuple(map(inner, kind.args)))
         if kind.args or kind.name == "tuple":
             raise Unsupported(f"{where}: `{kind}` has no Python form yet")
-        return Type(self.named(kind.name, scope, where, result))
+        path = self.named(kind.name, scope, where, result)
+        if nested and path in self.surface.classes:
+            raise Unsupported(f"{where}: a `{kind}` object can't be inside another value yet")
+        return Type(path)
 
     def named(self, name: str, scope: str, where: str, result: bool) -> str:
         found = self.lookup(name, scope)
@@ -201,10 +219,13 @@ class Reader:
                 f"fields are all `pub`, or declare it in this package to make it a class"
             )
         scope = path.rpartition(".")[0]
-        full = tuple(
-            replace(f, type=self.resolve(f.type, scope, f"{path}.{f.name}", True)) for f in fields
-        )
+        full = tuple(self.field(f, scope, path) for f in fields)
         self.surface.records[path] = Record(path, self.claim(leaf(path), path), doc, full)
+
+    def field(self, f: Field, scope: str, path: str) -> Field:
+        where = f"{path}.{f.name}"
+        check_name(f.name, where)
+        return replace(f, type=self.resolve(f.type, scope, where, True, nested=True))
 
     def error(self, name: str, scope: str, where: str) -> Error:
         found = self.lookup(name, scope)
@@ -222,8 +243,7 @@ class Reader:
             inside = path.rpartition(".")[0]
             for f in parse_struct(text):
                 if f.public:
-                    kind = self.resolve(f.type, inside, f"{path}.{f.name}", True)
-                    fields.append(replace(f, type=kind))
+                    fields.append(self.field(f, inside, path))
         shows = bool(SHOW.search(text)) or self.shows(path)
         python = self.claim(leaf(path), path)
         error = Error(path, python, item.get("doc", ""), tuple(fields), tuple(variants), shows)
@@ -241,6 +261,7 @@ class Reader:
         full = []
         for p in params:
             where = f"{path}, parameter `{p.name}`"
+            check_name(p.name, where)
             kind = self.resolve(p.type, scope, where, False)
             if p.mode == "mut" and not (p.type.name == "slice" and p.type.args[0].name in NUMBERS):
                 raise Unsupported(f"{where}: `mut` works only for a slice of numbers")
@@ -257,13 +278,18 @@ class Reader:
                 f"{path}: fails with {len(function.fails)} types; gather them in one enum"
             )
         error = self.error(function.fails[0], scope, path) if function.fails else None
-        for need in function.needs:
-            if not (need.startswith("std.sys.") or need == "std.tasks.Tasks"):
-                raise Unsupported(f"{path}: needs `{need}`; provide it inside the function")
+        layers = tuple(self.layer(need, scope, path) for need in function.needs)
         returns = self.resolve(function.returns, scope, f"{path}, result", True)
         name = leaf(path)
         doc = item.get("doc", "")
-        return Callee(path, name, doc, tuple(full), returns, function.needs, error, receiver)
+        return Callee(path, name, doc, tuple(full), returns, layers, error, receiver)
+
+
+def check_name(name: str, where: str) -> None:
+    if keyword.iskeyword(name):
+        raise Unsupported(f"{where}: `{name}` is a Python keyword. Rename it")
+    if not name.isidentifier():
+        raise Unsupported(f"{where}: `{name}` isn't a Python name. Rename it")
 
 
 def read(namespace: str, listing: list[dict], show: Show, shows: Callable[[str], bool]) -> Surface:

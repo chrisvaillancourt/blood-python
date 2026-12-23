@@ -82,15 +82,18 @@ static void bpy_clear(bpy_call *c) {
 
 static PyObject *bpy_finish(bpy_call *c) {
     /* Read the trap before anything else can run Blood code on this thread. */
+    char why[1024] = "unknown trap";
     int32_t trap = blood_last_trap_code();
-    const char *why = trap ? blood_last_trap_msg() : NULL;
+    if (trap && blood_last_trap_msg()) {
+        strncpy(why, blood_last_trap_msg(), sizeof why - 1);
+        why[sizeof why - 1] = 0;
+    }
     if (c->held) PyThread_release_lock(c->held);
     bpy_attach(c);
     PyObject *out = NULL;
     if (trap) {
         PyErr_Clear();
-        if (why && !strncmp(why, "trap: ", 6)) why += 6;
-        PyErr_Format(bpy_trap_error, "%s", why ? why : "unknown trap");
+        PyErr_Format(bpy_trap_error, "%s", strncmp(why, "trap: ", 6) ? why : why + 6);
     } else if (!c->failed) {
         if (c->count == 1) {
             out = c->stack[--c->count];
@@ -427,6 +430,7 @@ static int bpy_as_buffer(const bpy_signature *s, Py_ssize_t i, PyObject *o, cons
                      s->function, s->names[i], out->view.ndim);
         return -1;
     }
+    if (!out->view.len) return 0; /* An empty buffer may point anywhere. */
     if ((uintptr_t)out->view.buf % (size_t)size) {
         PyErr_Format(PyExc_TypeError, "%s() argument '%s' isn't aligned", s->function, s->names[i]);
         return -1;

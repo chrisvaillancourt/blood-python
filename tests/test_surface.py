@@ -33,6 +33,11 @@ pub struct Shy { priv x: u64 }
 pub fn shy() -> Shy { Shy { x: 1 } }
 pub enum Loaded { Full(u64), Empty }
 pub fn loaded() -> Loaded { .Empty }
+pub fn slice(from: u64) -> u64 { from }
+pub fn many() -> Vec<Thing> { [] }
+pub struct Thing { priv n: u64 }
+pub fn Thing.new() -> Thing { Thing { n: 1 } }
+pub fn TrapError() -> u64 { 1 }
 pub fn fine() -> u64 { 1 }
 """,
     )
@@ -42,6 +47,9 @@ pub fn fine() -> u64 { 1 }
         "gather them in one enum",
         "private field `x`",
         "variants that carry data",
+        "`from` is a Python keyword",
+        "inside another value",
+        "`TrapError`",
     ):
         assert part in text
     assert "fine" not in text

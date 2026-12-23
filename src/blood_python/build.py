@@ -132,7 +132,7 @@ def read_surface(blood: Blood, namespace: str) -> tuple[surface.Surface, Path]:
         blood("check", what="blood check")
         raise BuildError(f"`{namespace}` has no `pub fn` to offer Python")
     own = [s for s in listing["sigs"] if s["name"].startswith(f"{namespace}.")]
-    where = (blood.folder / own[0]["file"]).parent
+    where = min((blood.folder / s["file"] for s in own), key=lambda f: len(f.parts)).parent
     return surface.read(namespace, own, blood.show, blood.shows), where
 
 
@@ -189,6 +189,8 @@ def build(project: Path) -> Built:
     namespace = allow_shims(source / "package.blood")
     module = re.sub(r"\W", "_", namespace)
     blood = Blood(source)
+    if (source / "package.lock").exists():
+        blood("pkg", "fetch", what="fetching the packages in package.lock")
     found, where = read_surface(blood, namespace)
     (where / SHIM_FILE).write_text(shim.write(found))
     blood("check", what="blood check")
