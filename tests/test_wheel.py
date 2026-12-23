@@ -63,7 +63,17 @@ def test_uv_can_install_it(wheel, tmp_path):
 
 def check_types(source, site, tmp_path):
     (tmp_path / "user.py").write_text(source)
-    command = [sys.executable, "-m", "ty", "check", "--extra-search-path", str(site), "user.py"]
+    command = [
+        sys.executable,
+        "-m",
+        "ty",
+        "check",
+        "--python-version",
+        "3.12",
+        "--extra-search-path",
+        str(site),
+        "user.py",
+    ]
     return subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=False)
 
 
