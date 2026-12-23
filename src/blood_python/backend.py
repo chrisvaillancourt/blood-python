@@ -1,6 +1,7 @@
 """The hooks that `uv build` and `pip` call. Both run them from the project's folder."""
 
 import base64
+import csv
 import gzip
 import hashlib
 import io
@@ -12,7 +13,7 @@ import tomllib
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from pyproject_metadata import License, StandardMetadata
+from pyproject_metadata import StandardMetadata
 
 from .build import MACOS, BuildError, build, is_free_threaded, sources
 from .surface import Unsupported
@@ -63,14 +64,12 @@ def entry_points(metadata: StandardMetadata) -> str:
 
 
 def licenses(metadata: StandardMetadata, project: Path, notices: dict[str, bytes]) -> dict:
-    """The project's license files and Blood's, listed in the metadata when its form allows it."""
-    found = {
-        str(PurePosixPath(p)): (project / p).read_bytes() for p in metadata.license_files or []
-    }
-    found |= {f"blood/{name}": data for name, data in notices.items()}
-    if found and not isinstance(metadata.license, License):
-        metadata.license_files = [Path(name) for name in found]
-    return found
+    """The project's license files, then Blood's in a folder of their own."""
+    own = {PurePosixPath(p).as_posix(): p for p in metadata.license_files or []}
+    blood = {f"blood/{name}": data for name, data in notices.items()}
+    if clash := own.keys() & blood.keys():
+        raise BuildError(f"rename {', '.join(sorted(clash))}: Blood's own license goes there")
+    return {name: (project / p).read_bytes() for name, p in own.items()} | blood
 
 
 def write_wheel(path: Path, metadata: StandardMetadata, tag: str, files: dict[str, bytes]) -> None:
@@ -83,13 +82,15 @@ def write_wheel(path: Path, metadata: StandardMetadata, tag: str, files: dict[st
         f"{info}/WHEEL": wheel.encode(),
         **({f"{info}/entry_points.txt": scripts.encode()} if scripts else {}),
     }
-    record = []
+    record = io.StringIO()
+    rows = csv.writer(record, lineterminator="\n")
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, data in files.items():
             digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
-            record.append(f"{name},sha256={digest},{len(data)}\n")
+            rows.writerow([name, f"sha256={digest}", len(data)])
             add(archive, name, data)
-        add(archive, f"{info}/RECORD", ("".join(record) + f"{info}/RECORD,,\n").encode())
+        rows.writerow([f"{info}/RECORD", "", ""])
+        add(archive, f"{info}/RECORD", record.getvalue().encode())
 
 
 def add(archive: zipfile.ZipFile, name: str, data: bytes) -> None:
@@ -104,11 +105,9 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None) 
     try:
         metadata = read_metadata(project)
         built = build(project)
+        found = licenses(metadata, project, built.notices)
     except (BuildError, Unsupported) as problem:
         raise SystemExit(f"blood-python: {problem}") from None
-    if not built.notices:
-        print("blood-python: found no licenses beside `blood`, so add them yourself", flush=True)
-    found = licenses(metadata, project, built.notices)
     info = f"{distribution(metadata)}.dist-info"
     files = built.files | {f"{info}/licenses/{name}": data for name, data in found.items()}
     tag = wheel_tag()
@@ -127,13 +126,14 @@ def build_sdist(sdist_directory, config_settings=None) -> str:
     project = Path.cwd()
     try:
         metadata = read_metadata(project)
+        packed = set(sources(project))
     except BuildError as problem:
         raise SystemExit(f"blood-python: {problem}") from None
     named = [Path("pyproject.toml"), *(metadata.license_files or [])]
     for part in (metadata.readme, metadata.license):
         if part and not isinstance(part, str) and part.file:
             named.append(part.file)
-    wanted = {project / p for p in named} | set(sources(project))
+    wanted = {project / p for p in named} | packed
     base = distribution(metadata)
     files = {str(PurePosixPath(p.relative_to(project))): p.read_bytes() for p in wanted}
     files["PKG-INFO"] = bytes(metadata.as_rfc822())

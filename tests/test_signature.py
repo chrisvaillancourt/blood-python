@@ -3,6 +3,8 @@
 import pytest
 
 from blood_python.signature import (
+    SLICE,
+    TUPLE,
     Param,
     Type,
     parse_declaration,
@@ -15,12 +17,12 @@ from blood_python.signature import (
 
 def test_types():
     assert parse_type("u64") == Type("u64")
-    assert parse_type("[u8]") == Type("slice", (Type("u8"),))
+    assert parse_type("[u8]") == Type(SLICE, (Type("u8"),))
     assert parse_type("std.Vec<std.Option<view str>>") == Type(
         "Vec", (Type("Option", (Type("str"),)),)
     )
-    assert parse_type("(u64, diff.Edit)") == Type("tuple", (Type("u64"), Type("diff.Edit")))
-    assert parse_type("()") == Type("tuple", ())
+    assert parse_type("(u64, diff.Edit)") == Type(TUPLE, (Type("u64"), Type("diff.Edit")))
+    assert parse_type("()") == Type(TUPLE, ())
 
 
 def test_functions():
@@ -36,7 +38,7 @@ def test_functions():
     assert fn.returns == parse_type("Vec<str>")
     assert fn.needs == ("std.sys.Fs",)
     assert fn.fails == ("Bad", "x.Worse")
-    assert parse_function("pub fn g()").returns == Type("tuple", ())
+    assert parse_function("pub fn g()").returns == Type(TUPLE, ())
 
 
 def test_contracts_are_skipped():

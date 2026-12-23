@@ -10,7 +10,7 @@ import zipfile
 import pytest
 
 import blood_python
-from blood_python.build import BuildError, allow_shims, stage
+from blood_python.build import BuildError, allow_shims, environment, find_blood
 
 GIL = not sysconfig.get_config_var("Py_GIL_DISABLED")
 
@@ -130,6 +130,75 @@ build-backend = "blood_python"
     return root
 
 
+def test_odd_license_names(project, tmp_path, make_wheel):
+    settings = project / "pyproject.toml"
+    settings.write_text(settings.read_text().replace('["LICENSE"]', '["LICENSE*"]'))
+    (project / 'LICENSE,"MIT"').write_text("Theirs.")
+    wheel = make_wheel(project, tmp_path)
+    command = ["uv", "pip", "install", "-q", "--no-deps", "--target", str(tmp_path / "t"), wheel]
+    subprocess.run(command, check=True)
+    assert (tmp_path / 't/ship-1.0.dist-info/licenses/LICENSE,"MIT"').read_text() == "Theirs."
+
+
+def test_a_license_that_would_hide_one_of_bloods(project, tmp_path, make_wheel):
+    settings = project / "pyproject.toml"
+    settings.write_text(settings.read_text().replace('["LICENSE"]', '["blood/LICENSE"]'))
+    (project / "blood").mkdir()
+    (project / "blood/LICENSE").write_text("Ours.")
+    with pytest.raises(SystemExit, match="blood/LICENSE"):
+        make_wheel(project, tmp_path)
+
+
+def test_a_blood_without_its_licenses_is_refused(project, tmp_path, make_wheel, monkeypatch):
+    bare = tmp_path / "bare/blood"
+    bare.parent.mkdir()
+    bare.write_text(f'#!/bin/sh\nexec "{find_blood()}" "$@"\n')
+    bare.chmod(0o755)
+    monkeypatch.setenv("BLOOD", str(bare))
+    with pytest.raises(SystemExit, match="THIRD-PARTY-NOTICES"):
+        make_wheel(project, tmp_path)
+
+
+def test_only_the_packages_own_sources_are_used(project, tmp_path, monkeypatch):
+    (project / "package.blood").write_text('Package { name: "ship", src: "src" }')
+    (project / "src/nested").mkdir(parents=True)
+    (project / "lib.blood").rename(project / "src/lib.blood")
+    (project / "stray.blood").write_text("private")
+    (project / "src/nested/package.blood").write_text('Package { name: "nested" }')
+    (project / "src/nested/private.blood").write_text("private")
+    monkeypatch.chdir(project)
+    with tarfile.open(tmp_path / blood_python.build_sdist(str(tmp_path))) as archive:
+        packed = {n for n in archive.getnames() if n.endswith(".blood")}
+    assert packed == {"ship-1.0/package.blood", "ship-1.0/src/lib.blood"}
+    (project / "src/link.blood").symlink_to(project / "notes.txt")
+    with pytest.raises(SystemExit, match=r"link\.blood is a link"):
+        blood_python.build_sdist(str(tmp_path))
+
+
+@pytest.mark.parametrize(("setting", "used"), [(None, "generic"), (" ", "generic"), ("x", "x")])
+def test_linux_wheels_run_on_old_processors(monkeypatch, setting, used):
+    monkeypatch.setattr(sys, "platform", "linux")
+    if setting is None:
+        monkeypatch.delenv("BLOOD_CPU", raising=False)
+    else:
+        monkeypatch.setenv("BLOOD_CPU", setting)
+    assert environment()["BLOOD_CPU"] == used
+
+
+def test_the_generated_stub_has_no_type_errors(site):
+    command = [
+        sys.executable,
+        "-m",
+        "ty",
+        "check",
+        "--python-version",
+        "3.12",
+        "blood_fixture/__init__.pyi",
+    ]
+    done = subprocess.run(command, cwd=site, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stdout
+
+
 def test_the_wheel_keeps_what_the_metadata_promises(project, tmp_path, make_wheel):
     with zipfile.ZipFile(make_wheel(project, tmp_path)) as archive:
         info = "ship-1.0.dist-info"
@@ -139,9 +208,7 @@ def test_the_wheel_keeps_what_the_metadata_promises(project, tmp_path, make_whee
         listed = re.findall(
             r"^License-File: (.+)$", archive.read(f"{info}/METADATA").decode(), re.M
         )
-        assert {f"{info}/licenses/{name}" for name in listed} == {
-            n for n in archive.namelist() if n.startswith(f"{info}/licenses/")
-        }
+        assert listed == ["LICENSE"]
 
 
 def test_the_sdist_holds_only_what_a_build_needs_and_builds(
@@ -183,22 +250,6 @@ def test_dynamic_metadata_is_refused(project, tmp_path, make_wheel):
     settings.write_text(settings.read_text().replace('version = "1.0"', 'dynamic = ["version"]'))
     with pytest.raises(SystemExit, match="version"):
         make_wheel(project, tmp_path)
-
-
-def test_staging_follows_deletions_and_keeps_the_cache(tmp_path):
-    project, target = tmp_path / "p", tmp_path / "t"
-    (project / "sub").mkdir(parents=True)
-    (project / "a.blood").write_text("1")
-    (project / "sub/b.blood").write_text("2")
-    (project / ".hidden").mkdir()
-    (project / ".hidden/c.blood").write_text("3")
-    (target / ".blood").mkdir(parents=True)
-    (target / ".blood/cache.blood").write_text("kept")
-    stage(project, target)
-    (project / "sub/b.blood").unlink()
-    stage(project, target)
-    left = sorted(str(p.relative_to(target)) for p in target.rglob("*") if p.is_file())
-    assert left == [".blood/cache.blood", "a.blood"]
 
 
 @pytest.mark.parametrize(

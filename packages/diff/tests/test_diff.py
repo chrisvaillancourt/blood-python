@@ -56,6 +56,14 @@ def test_a_bad_hunk_header_names_its_line():
     assert error.value.line == 3
 
 
+def test_a_short_hunk_does_not_blame_the_next_header_for_its_syntax():
+    patch = "@@ -1 +1 @@\n-a\n@@ -2 +2 @@\n-b\n+B\n"
+    with pytest.raises(blood_diff.PatchError, match="hunk before it") as error:
+        blood_diff.apply("a\nb\n", patch)
+    assert error.value.line == 3
+    assert blood_diff.apply("a\nb\n", patch.replace("-a\n", "-a\n+A\n")) == "A\nB\n"
+
+
 def test_merge():
     clean = blood_diff.merge(OLD, NEW, "zero\n" + OLD)
     assert clean == ("zero\n" + NEW, 0)

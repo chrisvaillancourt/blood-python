@@ -45,7 +45,11 @@ typedef struct {
     PyObject **stack;
     Py_ssize_t count, room;
     int failed; /* a Python exception is set */
-    const bpy_error_kind *raising; /* set once its message and attributes are on the stack */
+    /* What to raise after the object is unlocked. Creating an exception can run the program's own
+       code, and that may use the object. */
+    const bpy_error_kind *raising; /* its message and attributes are on the stack */
+    const char *problem;           /* a format for the name of `class` */
+    const bpy_class_kind *class;
 } bpy_call;
 
 static void bpy_start(bpy_call *c, PyObject *self) {
@@ -107,8 +111,11 @@ static void bpy_clear(bpy_call *c) {
     c->room = 0;
 }
 
-/* Creating an exception can run the program's own code, so this waits until the object is free. */
 static void bpy_raise(bpy_call *c) {
+    if (c->problem) {
+        PyErr_Format(bpy_base_error, c->problem, c->class->name);
+        return;
+    }
     const bpy_error_kind *e = c->raising;
     PyObject **items;
     if (bpy_pop(c, 1 + e->count, &items)) return;
@@ -138,7 +145,7 @@ static PyObject *bpy_finish(bpy_call *c) {
         PyErr_Clear();
         PyErr_Format(bpy_trap_error, "%s", strncmp(why, "trap: ", 6) ? why : why + 6);
     } else if (!c->failed) {
-        if (c->raising) {
+        if (c->raising || c->problem) {
             bpy_raise(c);
         } else if (c->count == 1) {
             out = c->stack[--c->count];
@@ -240,16 +247,13 @@ BPY_LOCAL void bpy_object(uint64_t cx, uint64_t class, uint64_t handle) {
 BPY_LOCAL void bpy_fail(uint64_t cx, uint64_t error) { CALL->raising = &bpy_errors[error]; }
 
 BPY_LOCAL void bpy_unusable(uint64_t cx, uint64_t class) {
-    bpy_attach(CALL);
-    PyErr_Format(bpy_base_error, "this %s is unusable since an earlier call on it trapped",
-                 bpy_classes[class].name);
-    CALL->failed = 1;
+    CALL->class = &bpy_classes[class];
+    CALL->problem = "this %s is unusable since an earlier call on it trapped";
 }
 
 BPY_LOCAL void bpy_too_many(uint64_t cx, uint64_t class) {
-    PyErr_Format(bpy_base_error, "no room for another %s: a package can hold about 65,000 objects",
-                 bpy_classes[class].name);
-    CALL->failed = 1;
+    CALL->class = &bpy_classes[class];
+    CALL->problem = "no room for another %s: a package can hold about 65,000 objects";
 }
 
 static void bpy_dealloc(PyObject *self) {
@@ -309,22 +313,23 @@ static int bpy_sort(const bpy_signature *s, PyObject *const *args, Py_ssize_t gi
 }
 
 /* The same for a constructor, which gets a tuple and a dict. `out` borrows from them. */
-static int bpy_sort_new(const bpy_signature *s, PyObject *args, PyObject *kwargs, PyObject **out) {
-    PyObject *flat[256];
+static inline int bpy_sort_new(const bpy_signature *s, PyObject *args, PyObject *kwargs,
+                               PyObject **out) {
     Py_ssize_t given = PyTuple_Size(args), named = kwargs ? PyDict_Size(kwargs) : 0;
-    if (given + named > 256) {
-        PyErr_Format(PyExc_TypeError, "%s() got too many arguments", s->function);
-        return -1;
+    PyObject **flat = PyMem_Malloc((size_t)(given + named + 1) * sizeof *flat);
+    PyObject *names = flat ? PyTuple_New(named) : NULL, *key, *value;
+    int bad = -1;
+    if (!flat) PyErr_NoMemory();
+    if (names) {
+        for (Py_ssize_t i = 0; i < given; i++) flat[i] = PyTuple_GetItem(args, i);
+        for (Py_ssize_t at = 0, i = 0; i < named && PyDict_Next(kwargs, &at, &key, &value); i++) {
+            PyTuple_SetItem(names, i, Py_NewRef(key));
+            flat[given + i] = value;
+        }
+        bad = bpy_sort(s, flat, given, names, out);
+        Py_DECREF(names);
     }
-    for (Py_ssize_t i = 0; i < given; i++) flat[i] = PyTuple_GetItem(args, i);
-    PyObject *names = PyTuple_New(named), *key, *value;
-    if (!names) return -1;
-    for (Py_ssize_t at = 0, i = 0; i < named && PyDict_Next(kwargs, &at, &key, &value); i++) {
-        PyTuple_SetItem(names, i, Py_NewRef(key));
-        flat[given + i] = value;
-    }
-    int bad = bpy_sort(s, flat, given, names, out);
-    Py_DECREF(names);
+    PyMem_Free(flat);
     return bad;
 }
 
@@ -433,15 +438,13 @@ static inline int bpy_as_text(const bpy_signature *s, Py_ssize_t i, PyObject *o,
     return 0;
 }
 
-static int bpy_as_bytes(const bpy_signature *s, Py_ssize_t i, PyObject *o, int writable,
-                        bpy_slice *out) {
-    const char *want = writable ? "a writable bytes-like object" : "a bytes-like object";
-    if (!PyObject_CheckBuffer(o)) return bpy_wrong(s, i, want, o);
-    if (PyObject_GetBuffer(o, &out->view, writable ? PyBUF_WRITABLE : PyBUF_SIMPLE)) {
+static inline int bpy_as_bytes(const bpy_signature *s, Py_ssize_t i, PyObject *o, bpy_slice *out) {
+    if (!PyObject_CheckBuffer(o)) return bpy_wrong(s, i, "a bytes-like object", o);
+    if (PyObject_GetBuffer(o, &out->view, PyBUF_SIMPLE)) {
         if (!PyErr_ExceptionMatches(PyExc_BufferError)) return -1;
         PyErr_Clear();
-        PyErr_Format(PyExc_TypeError, "%s() argument '%s' must be %s, in one piece", s->function,
-                     s->names[i], want);
+        PyErr_Format(PyExc_TypeError, "%s() argument '%s' must be a bytes-like object, in one piece",
+                     s->function, s->names[i]);
         return -1;
     }
     out->viewed = 1;
@@ -583,7 +586,7 @@ static inline int bpy_apart(const bpy_signature *s, Py_ssize_t i, const bpy_slic
 
 /* Joins a sequence of strings end to end, and notes where each one stops. */
 static inline int bpy_as_texts(const bpy_signature *s, Py_ssize_t i, PyObject *o, bpy_slice *out) {
-    if (!PySequence_Check(o) || PyUnicode_Check(o) || PyObject_CheckBuffer(o)) {
+    if (!PySequence_Check(o) || PyUnicode_Check(o)) {
         return bpy_wrong(s, i, "a sequence of str", o);
     }
     Py_ssize_t n = PySequence_Size(o);

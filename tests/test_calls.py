@@ -102,6 +102,10 @@ def test_bytes_and_buffers(fx):
     data = bytearray(b"abc")
     fx.zero(data)
     assert data == bytes(3)
+    numbers = array.array("d", [3.0])
+    with pytest.raises(TypeError, match="writable"):
+        fx.zero(numbers)
+    assert list(numbers) == [3.0]
     with pytest.raises(TypeError, match="writable"):
         fx.zero(b"abc")
 
@@ -142,6 +146,9 @@ def test_mutable_slices_write_through(fx):
         fx.add_into(xs, xs)
     with pytest.raises(ValueError, match="share memory"):
         fx.add_into(memoryview(xs)[:1], memoryview(xs)[:1])
+    four = array.array("d", [1.0, 2.0, 3.0, 4.0])
+    fx.add_into(memoryview(four)[:2], memoryview(four)[::2])  # a view with gaps is copied first
+    assert list(four) == [2.0, 5.0, 3.0, 4.0]
     fx.add_into(memoryview(xs)[:1], memoryview(xs)[1:])
     assert list(xs) == [8.0, 5.0]
 
@@ -151,6 +158,10 @@ def test_text_lists(fx):
     assert fx.join_words(["a", "", "ü"]) == "a  ü"
     assert fx.join_words(("a", "b"), sep="") == "ab"
     assert fx.join_words([]) == ""
+    characters = "w" if sys.version_info >= (3, 13) else "u"
+    assert fx.join_words(array.array(characters, "abc")) == "a b c"
+    with pytest.raises(TypeError, match="words"):
+        fx.join_words(b"ab")
     with pytest.raises(TypeError, match="words"):
         fx.join_words("ab")
     with pytest.raises(TypeError, match="words"):
@@ -397,29 +408,70 @@ def test_names_that_could_clash(fx):
     assert fx.defaults() == (5, "slow")
     assert fx.defaults(1, "fast") == (1, "fast")
     assert fx.greeting() == "please"
+    assert fx.default_named_cx() == 7
+    assert fx.named_tuple() == (3,)
+    assert fx.quotes.__doc__ == 'Shows """quotes"""'
     assert fx.cafe_or() == "café 7986 1000.0"
     assert str(inspect.signature(fx.cafe_or)) == "(text='café', mask=7986, scale=1000.0)"
 
 
-def test_an_exception_may_use_the_object_that_failed(site):
-    """Creating the exception runs the program's code, which must not find the object locked."""
-    code = """
+REENTRY = """
 import sys
 sys.path.insert(0, sys.argv[1])
 import blood_fixture as fx
+
+def use(counter, error, method, *args):
+    error.__init__ = lambda self, message: print(counter.total())
+    try:
+        method(*args)
+    except error:
+        print("raised")
+    del error.__init__
+
 counter = fx.Counter(2)
-fx.RepeatError.__init__ = lambda self, message: print(counter.total())
+use(counter, fx.RepeatError, counter.checked, 0)
+rest = []
 try:
-    counter.checked(0)
-except fx.RepeatError:
-    print("raised")
+    while True:
+        rest.append(fx.Counter())
+except fx.BloodError:
+    use(counter, fx.BloodError, counter.twin)
+rest.clear()
+broken = fx.Counter()
+try:
+    broken.explode(0)
+except fx.TrapError:
+    pass
+tries = []
+
+def again(self, message):
+    if not tries:
+        tries.append(1)
+        try:
+            broken.total()
+        except fx.BloodError:
+            print("again")
+
+fx.BloodError.__init__ = again
+try:
+    broken.total()
+except fx.BloodError:
+    print("done")
 """
-    command = [sys.executable, "-I", "-c", code, str(site)]
-    done = subprocess.run(command, capture_output=True, text=True, timeout=20, check=True)
-    assert done.stdout == "2\nraised\n"
+
+
+def test_an_exception_may_use_the_object_that_failed(site):
+    """Creating an exception runs the program's code, which must not find the object locked."""
+    command = [sys.executable, "-I", "-c", REENTRY, str(site)]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+    assert done.stdout.split() == ["2", "raised", "2", "raised", "again", "done"], done.stderr[
+        -500:
+    ]
 
 
 def test_match_statements(fx):
     match fx.tally():
         case fx.Tally(count, index):
             assert (count, index) == (3, 4)
+        case _:
+            pytest.fail("no match")

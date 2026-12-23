@@ -1,6 +1,5 @@
 """Turns a project into a compiled module: stages its Blood code, adds the shims, and links."""
 
-import fcntl
 import json
 import os
 import platform
@@ -9,12 +8,14 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import glue, shim, stubs, surface
 from .signature import parse_manifest
+from .surface import check_name
 
 HERE = Path(__file__).parent
 SHIM_FILES = re.compile(r"bpy_shim\d+\.blood")
@@ -40,8 +41,9 @@ class Built:
 
 def environment() -> dict[str, str]:
     """A wheel's name can't say which CPU it needs, so on Linux build for all of them."""
-    linux = {"BLOOD_CPU": "generic"} if sys.platform == "linux" else {}
-    return {**linux, **os.environ}
+    if sys.platform == "linux" and not os.environ.get("BLOOD_CPU", "").strip():
+        return {**os.environ, "BLOOD_CPU": "generic"}
+    return dict(os.environ)
 
 
 def run(command: list[str], cwd: Path, what: str) -> str:
@@ -64,41 +66,54 @@ def find_blood() -> Path:
     return Path(found).absolute()
 
 
+def read_manifest(manifest: Path) -> tuple[dict[str, str], str, int]:
+    """Its fields, its text, and where in the text to add a field."""
+    text = manifest.read_text()
+    try:
+        fields, end = parse_manifest(text)
+        fields["name"]
+    except (ValueError, KeyError):
+        raise BuildError(f'{manifest.name} has no `Package {{ name: "..." }}`') from None
+    return fields, text, end
+
+
 def sources(project: Path) -> Iterator[Path]:
-    """What Blood loads: every `.blood` file outside hidden folders, and the lock file."""
-    for folder, folders, files in os.walk(project):
-        folders[:] = sorted(f for f in folders if not f.startswith("."))
-        for name in sorted(files):
-            if name.endswith(".blood") and not name.startswith("."):
-                yield Path(folder, name)
+    """The package's own files, chosen as Blood chooses them."""
+    if not (project / "package.blood").exists():
+        raise BuildError(f"there's no package.blood in {project}")
+    yield project / "package.blood"
     if (project / "package.lock").exists():
         yield project / "package.lock"
+    fields, _, _ = read_manifest(project / "package.blood")
+    for folder, folders, files in os.walk(project / fields.get("src", '"."').strip('"')):
+        folders[:] = sorted(
+            f
+            for f in folders
+            if not f.startswith(".") and not (Path(folder, f, "package.blood")).exists()
+        )
+        for name in sorted(files):
+            path = Path(folder, name)
+            if name.startswith(".") or path.suffix != ".blood" or name == "package.blood":
+                continue
+            if path.is_symlink():
+                raise BuildError(f"{path.relative_to(project)} is a link, which Blood can't load")
+            yield path
 
 
 def stage(project: Path, target: Path) -> None:
-    """Mirrors the project's sources, leaving Blood's own cache in `target` alone."""
-    wanted = {source.relative_to(project): source for source in sources(project)}
-    if clash := next((inside for inside in wanted if SHIM_FILES.fullmatch(inside.name)), None):
-        raise BuildError(f"rename {clash}: blood-python writes a file with that name")
-    for old in [p for p in target.rglob("*") if p.is_file()]:
-        inside = old.relative_to(target)
-        if inside.parts[0] != ".blood" and inside not in wanted:
-            old.unlink()
-    for inside, source in wanted.items():
-        copy = target / inside
-        if not copy.exists() or copy.read_bytes() != source.read_bytes():
-            copy.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, copy)
+    for source in sources(project):
+        inside = source.relative_to(project)
+        if SHIM_FILES.fullmatch(inside.name):
+            raise BuildError(f"rename {inside}: blood-python writes a file with that name")
+        (target / inside).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target / inside)
 
 
 def allow_shims(manifest: Path) -> str:
     """Lets the package export the shims. Returns its name."""
-    text = manifest.read_text()
-    try:
-        fields, end = parse_manifest(text)
-        name = fields["name"].strip('"')
-    except (ValueError, KeyError):
-        raise BuildError(f'{manifest.name} has no `Package {{ name: "..." }}`') from None
+    fields, text, end = read_manifest(manifest)
+    if "batches" in fields:
+        raise BuildError("package.blood can't choose its files with `batches` yet. Leave it out")
     if "ffi" in fields:
         raise BuildError(
             "package.blood can't have its own `ffi` yet. Move that code to a dependency"
@@ -106,7 +121,7 @@ def allow_shims(manifest: Path) -> str:
     if re.search(r"\bsource:\s*\.Path\b", fields.get("deps", "")):
         raise BuildError("package.blood can't use a `.Path` dependency yet. Use `.Git` or `.Blood`")
     manifest.write_text(f'{text[:end]},\n    ffi: Ffi {{ symbols: ["bpy_*"] }}{text[end:]}')
-    return name
+    return fields["name"].strip('"')
 
 
 class Blood:
@@ -154,7 +169,12 @@ class Blood:
 
     def notices(self) -> dict[str, bytes]:
         folder = self.program.resolve().parent
-        return {n: (folder / n).read_bytes() for n in NOTICES if (folder / n).exists()}
+        if missing := [n for n in NOTICES if not (folder / n).exists()]:
+            raise BuildError(
+                f"{', '.join(missing)} should be beside {self.program.resolve()}. Every wheel has "
+                "to carry Blood's licenses. Use a released Blood, or copy them there"
+            )
+        return {n: (folder / n).read_bytes() for n in NOTICES}
 
 
 def read_surface(blood: Blood, namespace: str) -> tuple[surface.Surface, Path]:
@@ -195,26 +215,26 @@ def link(work: Path, archive: str, out: Path) -> None:
 
 
 def build(project: Path) -> Built:
-    if not (project / "package.blood").exists():
-        raise BuildError(f"there's no package.blood in {project}")
+    # Blood keeps compiled code in its own cache, so starting from nothing each time is fast.
+    with tempfile.TemporaryDirectory(prefix="blood-python-") as work:
+        return build_in(Path(work), project)
+
+
+def build_in(work: Path, project: Path) -> Built:
+    """Leaves the generated Blood and C in `work`."""
     if sys.platform not in ("darwin", "linux"):
         raise BuildError(f"{sys.platform} isn't supported yet")
     if sys.platform == "darwin" and platform.machine() != "arm64":
         raise BuildError("on a Mac, use an Apple silicon Python: Blood can't build for Intel here")
-    work = project / ".blood-python"
-    (work / "source").mkdir(parents=True, exist_ok=True)
-    with open(work / "lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # Two builds would overwrite each other's files.
-        return build_in(work, project)
-
-
-def build_in(work: Path, project: Path) -> Built:
     source = work / "source"
+    source.mkdir()
     stage(project, source)
     package = allow_shims(source / "package.blood")
     namespace = package.replace("-", "_")
     module = namespace.replace(".", "_")
+    check_name(module, "package.blood")
     blood = Blood(source)
+    notices = blood.notices()
     if (source / "package.lock").exists():
         blood("pkg", "fetch", what="fetching the packages in package.lock")
     found, where = read_surface(blood, namespace)
@@ -234,4 +254,4 @@ def build_in(work: Path, project: Path) -> Built:
         "py.typed": b"",
         library.name: library.read_bytes(),
     }
-    return Built(module, {f"{module}/{n}": data for n, data in files.items()}, blood.notices())
+    return Built(module, {f"{module}/{n}": data for n, data in files.items()}, notices)

@@ -36,8 +36,12 @@ pub fn apply(text: str, patch: str) -> str fails { PatchError } {
             if at >= lines.len() {
                 fail PatchError { message: "the last hunk is shorter than its header says", line: .None }
             }
-            if lines[at].starts_with("@@") { fail refused("this hunk header can't be read", at) }
-            fail refused("the hunk doesn't match its header here", at)
+            let line = lines[at]
+            if !line.starts_with("@@") { fail refused("the hunk doesn't match its header here", at) }
+            if diff.hunk_header(line, 0, line.len()) is .None {
+                fail refused("this hunk header can't be read", at)
+            }
+            fail refused("a hunk can't start here: the hunk before it is incomplete or comes later", at)
         }
         diff.PatchError.Mismatch { at } => fail refused("this line doesn't match the text", at)
         diff.PatchError.MultiFile { at } => fail refused("this starts a second file", at)

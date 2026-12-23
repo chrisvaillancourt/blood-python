@@ -16,7 +16,11 @@ build-backend = "hatchling.build"
 packages = ["src/blood_python"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "LICENSE", "README.md"]
+include = ["/src", "/tests", "/LICENSE", "/README.md"]
+
+[tool.uv]
+# Without this, uv would build packages/diff with an old copy of the code in src.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*" }]
 
 [tool.uv.workspace]
 members = ["packages/*"]

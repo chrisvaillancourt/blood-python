@@ -61,14 +61,14 @@ To use one of Blood's own packages, add it with `blood pkg add NAME` and call it
 
 ## What Python sees
 
-Every `pub fn` in the package becomes a function, with its `///` comment as the docstring. One in a nested namespace, such as `shouting.quiet.whisper`, becomes plain `whisper`. Anything that has no Python form stops the build, with a list of what to change. Make helpers `priv`. Test files are left out.
+Every `pub fn` in the package becomes a function, with its `///` comment as the docstring. One in a nested namespace, such as `shouting.quiet.whisper`, becomes plain `whisper`. Anything that has no Python form stops the build, with a list of what to change. Make helpers `priv`. Blood's test files (`*_tests.blood`, `tests/`) are left out.
 
 | Blood | As an argument | As a result |
 |---|---|---|
 | integers, `f32`, `f64` | `int` or `float`; one that doesn't fit raises `OverflowError` | `int` or `float` |
 | `bool`, `str` | `bool`, `str` | the same |
 | `[u8]`, `Vec<u8>`, `std.bytes.Bytes` | any bytes-like object | `bytes` |
-| `[f64]`, `Vec<i32>` and other numbers | a sequence. A buffer of exactly that type (`array`, NumPy) isn't copied for `[f64]` | `list` |
+| `[f64]`, `Vec<i32>` and other numbers | any sequence of numbers except `bytes` and `bytearray` | `list` |
 | `mut [f64]`, `mut [u8]` | a writable buffer of exactly that type, changed in place | |
 | `[str]`, `Vec<str>` | a sequence of `str` | `list` |
 | a list of anything else, `(A, B)` | not yet | `list`, `tuple` |
@@ -84,8 +84,8 @@ Every `pub fn` in the package becomes a function, with its `///` comment as the 
 
 ## Good to know
 
-- **Threads:** the GIL is released while Blood runs, so calls run in parallel. Don't change a buffer in one thread while Blood reads it in another. Calls on the same object take turns.
-- **Buffers:** a buffer that Blood changes can't share memory with another argument, so `add(a, out=a)` raises `ValueError`.
+- **Threads:** the GIL is released while Blood runs, so calls run in parallel. Calls on the same object take turns.
+- **Buffers:** Blood reads bytes, and a one-dimensional buffer without gaps of exactly the right type (`array`, NumPy) for `[f64]`, where Python keeps them. Anything else is copied first. During a call, other threads mustn't change a buffer that Blood reads, or touch one that Blood changes. A buffer that Blood changes can't share memory with another one it uses in place, so `add(a, out=a)` raises `ValueError`.
 - **Pythons:** one wheel works on 3.12 and every later version. Free-threaded Python needs its own wheel, built by running that Python.
 - **Platforms:** tested on macOS arm64 and Linux arm64. Linux x86-64 should work but is untested. Windows and Intel Macs don't work.
 - **Linux wheels:** build them in a `manylinux_2_34` image, with Clang added. They then run on glibc 2.34 or later, such as Ubuntu 22.04 and Debian 12. In a `manylinux_2_28` image, Blood 0.0.20 can't fetch packages.
@@ -94,11 +94,11 @@ Every `pub fn` in the package becomes a function, with its `///` comment as the 
 - **Deep recursion crashes.** Blood code that recurses too deeply ends the process instead of raising an error.
 - **Objects:** a package can hold about 65,000 live objects of its own classes.
 - **What's packed:** an sdist holds `pyproject.toml`, the `.blood` files, `package.lock`, and the README and license files that `pyproject.toml` names. A wheel also carries Blood's own licenses, because Blood's runtime is part of it. Add the licenses of any other packages you use to `license-files`.
-- **Not yet:** maps, generic functions, class instances as arguments or inside other values, structs that contain themselves, callbacks into Python, functions that fail with more than one type, a package with its own C code, and `.Path` dependencies.
+- **Not yet:** maps, generic functions, class instances as arguments or inside other values, structs that contain themselves, callbacks into Python, functions that fail with more than one type, a package with its own C code, and `.Path` dependencies or `batches` in `package.blood`.
 
 ## How it works
 
-`uv` calls `blood_python.build_wheel`, which copies the sources to `.blood-python/source` and then:
+`uv` calls `blood_python.build_wheel`, which copies the sources to a temporary folder and then:
 
 1. reads the public signatures with `blood map` and `blood show` (`surface.py`, `signature.py`)
 2. writes one `@export` function in Blood for each (`shim.py`)

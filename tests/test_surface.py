@@ -54,6 +54,11 @@ pub fn f(n: u64) -> u64 fails { E } { if n == 0 { fail E { args: n } } else { n 
     "contains itself": """pub struct Node { pub children: Vec<Node> }
 pub fn f() -> Node { Node { children: [] } }""",
     "`()` can't be an argument": "pub fn f(x: ()) -> u64 { let _ = x; 1 }",
+    "`__debug__` isn't a name Python lets you use": "pub fn f(__debug__: u64) -> u64 { 1 }",
+    "`r#type` isn't a Python name": """pub enum Mode { Go, r#type }
+pub fn f() -> Mode { .Go }""",
+    "`bad.Option` has variants that carry data": """pub enum Option { Full(u64) }
+pub fn f() -> Option { .Full(1) }""",
     "can only default to `.None`": "pub fn f(n: Option<u64> = .Some(8)) -> u64 { n ?? 1 }",
 }
 
@@ -116,5 +121,43 @@ def test_a_rebuild_follows_renames_and_new_files(tmp_path):
     (tmp_path / "target").mkdir()
     more = "namespace again\n\n/// Not an enum.\npub struct P { pub a: u64 }\n"
     (tmp_path / "target/more.blood").write_text(more + "pub fn more() -> P { P { a: 1 } }\n")
-    (tmp_path / "lib_tests.blood").write_text("namespace again\n\npub fn helper() -> u64 { 1 }\n")
-    assert rebuild(tmp_path, "pub fn after() -> u64 { 1 }") == {"after", "more"}
+    helper = "namespace again\n\npub fn {}() -> u64 {{ 1 }}\n"
+    (tmp_path / "lib_tests.blood").write_text(helper.format("unseen"))
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/util.blood").write_text(helper.format("unseen_too"))
+    (tmp_path / "spec.blood").write_text(helper.format("seen"))
+    assert rebuild(tmp_path, "pub fn after() -> u64 { 1 }") == {"after", "more", "seen"}
+
+
+@pytest.mark.parametrize(
+    ("manifest", "message"),
+    [
+        ('Package { name: "class" }', "`class` is a Python keyword"),
+        ('Package { name: "p", batches: [Batch { name: "b", include: ["a.blood"] }] }', "batches"),
+    ],
+)
+def test_manifests_that_are_refused(tmp_path, manifest, message):
+    (tmp_path / "package.blood").write_text(manifest)
+    with pytest.raises((BuildError, Unsupported), match=message):
+        build(tmp_path)
+
+
+def test_a_constructor_with_many_parameters(tmp_path):
+    (tmp_path / "package.blood").write_text('Package { name: "wide" }')
+    params = ", ".join(f"p{i}: u64" for i in range(300))
+    code = "pub struct Wide { priv n: u64 }\n"
+    code += f"pub fn Wide.new({params}) -> Wide {{ Wide {{ n: p299 }} }}"
+    code += "\npub fn Wide.last(w: Wide) -> u64 { w.n }"
+    (tmp_path / "lib.blood").write_text(f"namespace wide\n\n{code}\n")
+    for name, data in build(tmp_path).files.items():
+        (tmp_path / "site" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "site" / name).write_bytes(data)
+    command = "import sys; sys.path.insert(0, sys.argv[1]); from wide import Wide; "
+    command += "print(Wide(*range(300)).last(), Wide(*range(299), p299=5).last())"
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", command, str(tmp_path / "site")],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert done.stdout.split() == ["299", "5"]

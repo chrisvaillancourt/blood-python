@@ -7,7 +7,7 @@ and `record` replace the last few with one that holds them.
 Generated names are numbered instead of built from the author's names, so they can't clash.
 """
 
-from .signature import Param, Type
+from .signature import SLICE, TUPLE, Param, Type
 from .surface import (
     BYTES,
     FLOATS,
@@ -24,25 +24,25 @@ from .surface import (
 
 SERVICE = """
 extern service BpyOut {
-    fn open(cx: u64) = "bpy_open"
-    fn none(cx: u64) = "bpy_none"
-    fn boolean(cx: u64, v: bool) = "bpy_boolean"
-    fn int(cx: u64, v: i64) = "bpy_int"
-    fn uint(cx: u64, v: u64) = "bpy_uint"
-    fn float(cx: u64, v: f64) = "bpy_float"
-    fn text(cx: u64, v: [u8]) = "bpy_text"
-    fn bytes(cx: u64, v: [u8]) = "bpy_bytes"
-    fn ints(cx: u64, v: [i64]) = "bpy_ints"
-    fn uints(cx: u64, v: [u64]) = "bpy_uints"
-    fn floats(cx: u64, v: [f64]) = "bpy_floats"
-    fn list(cx: u64, n: u64) = "bpy_list"
-    fn tuple(cx: u64, n: u64) = "bpy_tuple"
-    fn word(cx: u64, choice: u64, at: u64) = "bpy_word"
-    fn record(cx: u64, kind: u64) = "bpy_record"
-    fn object(cx: u64, class: u64, handle: u64) = "bpy_object"
-    fn fail_with(cx: u64, error: u64) = "bpy_fail"
-    fn unusable(cx: u64, class: u64) = "bpy_unusable"
-    fn too_many(cx: u64, class: u64) = "bpy_too_many"
+    fn open(bpy_cx: u64) = "bpy_open"
+    fn none(bpy_cx: u64) = "bpy_none"
+    fn boolean(bpy_cx: u64, v: bool) = "bpy_boolean"
+    fn int(bpy_cx: u64, v: i64) = "bpy_int"
+    fn uint(bpy_cx: u64, v: u64) = "bpy_uint"
+    fn float(bpy_cx: u64, v: f64) = "bpy_float"
+    fn text(bpy_cx: u64, v: [u8]) = "bpy_text"
+    fn bytes(bpy_cx: u64, v: [u8]) = "bpy_bytes"
+    fn ints(bpy_cx: u64, v: [i64]) = "bpy_ints"
+    fn uints(bpy_cx: u64, v: [u64]) = "bpy_uints"
+    fn floats(bpy_cx: u64, v: [f64]) = "bpy_floats"
+    fn list(bpy_cx: u64, n: u64) = "bpy_list"
+    fn tuple(bpy_cx: u64, n: u64) = "bpy_tuple"
+    fn word(bpy_cx: u64, choice: u64, at: u64) = "bpy_word"
+    fn record(bpy_cx: u64, kind: u64) = "bpy_record"
+    fn object(bpy_cx: u64, class: u64, handle: u64) = "bpy_object"
+    fn fail_with(bpy_cx: u64, error: u64) = "bpy_fail"
+    fn unusable(bpy_cx: u64, class: u64) = "bpy_unusable"
+    fn too_many(bpy_cx: u64, class: u64) = "bpy_too_many"
 }
 
 /// CPython hands over valid UTF-8 only, so the fallback is never taken.
@@ -100,30 +100,30 @@ class Writer:
         """Statements that push `value`."""
         name = kind.name
         if kind == UNIT:
-            return [f"{pad}BpyOut.none(cx)"]
+            return [f"{pad}BpyOut.none(bpy_cx)"]
         if name == "bool":
-            return [f"{pad}BpyOut.boolean(cx, {value})"]
+            return [f"{pad}BpyOut.boolean(bpy_cx, {value})"]
         if name in SIGNED:
-            return [f"{pad}BpyOut.int(cx, {widen(name, value, 'i64')})"]
+            return [f"{pad}BpyOut.int(bpy_cx, {widen(name, value, 'i64')})"]
         if name in UNSIGNED:
-            return [f"{pad}BpyOut.uint(cx, {widen(name, value, 'u64')})"]
+            return [f"{pad}BpyOut.uint(bpy_cx, {widen(name, value, 'u64')})"]
         if name in FLOATS:
-            return [f"{pad}BpyOut.float(cx, {widen(name, value, 'f64')})"]
+            return [f"{pad}BpyOut.float(bpy_cx, {widen(name, value, 'f64')})"]
         if kind == TEXT:
-            return [f"{pad}BpyOut.text(cx, {value})"]
+            return [f"{pad}BpyOut.text(bpy_cx, {value})"]
         if name == BYTES.name:
-            return [f"{pad}BpyOut.bytes(cx, {value})"]
-        if name in ("Vec", "slice"):
+            return [f"{pad}BpyOut.bytes(bpy_cx, {value})"]
+        if name in ("Vec", SLICE):
             element = kind.args[0]
             bulk = {"i64": "ints", "u64": "uints", "f64": "floats"}.get(element.name)
             if bulk:
-                return [f"{pad}BpyOut.{bulk}(cx, {value})"]
+                return [f"{pad}BpyOut.{bulk}(bpy_cx, {value})"]
             item = self.fresh()
             return [
                 f"{pad}for {item} in {value} {{",
                 *self.put(element, item, pad + "    "),
                 f"{pad}}}",
-                f"{pad}BpyOut.list(cx, {value}.len{'()' if name == 'Vec' else ''})",
+                f"{pad}BpyOut.list(bpy_cx, {value}.len{'()' if name == 'Vec' else ''})",
             ]
         if name == "Option":
             item = self.fresh()
@@ -133,21 +133,21 @@ class Writer:
                 *self.put(kind.args[0], item, pad + "        "),
                 f"{pad}    }}",
                 f"{pad}    .None => {{",
-                f"{pad}        BpyOut.none(cx)",
+                f"{pad}        BpyOut.none(bpy_cx)",
                 f"{pad}    }}",
                 f"{pad}}}",
             ]
-        if name == "tuple":
+        if name == TUPLE:
             out = []
             for i, item in enumerate(kind.args):
                 out += self.put(item, f"{value}.{i}", pad)
-            return [*out, f"{pad}BpyOut.tuple(cx, {len(kind.args)})"]
+            return [*out, f"{pad}BpyOut.tuple(bpy_cx, {len(kind.args)})"]
         if name in self.surface.choices:
             at = self.choices.index(name)
-            return [f"{pad}BpyOut.word(cx, {at}, bpy_at{at}({value}))"]
+            return [f"{pad}BpyOut.word(bpy_cx, {at}, bpy_at{at}({value}))"]
         if name in self.surface.classes:
-            return [f"{pad}bpy_new{self.classes.index(name)}(cx, move {value})"]
-        return [f"{pad}bpy_put{self.records.index(name)}(cx, {value})"]
+            return [f"{pad}bpy_new{self.classes.index(name)}(bpy_cx, move {value})"]
+        return [f"{pad}bpy_put{self.records.index(name)}(bpy_cx, {value})"]
 
     def default(self, c: Callee, p: Param, i: int) -> str:
         """The default as an expression that means the same in the shim's namespace."""
@@ -176,7 +176,7 @@ class Writer:
             slices = kind.args[0] if kind.name == BYTES.name else kind
             element = "u8" if kind.name == BYTES.name else kind.args[0]
             params = [f"{'mut ' if p.mode == 'mut' else ''}{raw}: [{element}]"]
-            if slices.name == "slice":
+            if slices.name == SLICE:
                 value = raw
             else:
                 value = f"{raw}.to_vec()" if slices.name == "Vec" else f"bpy_buffer({raw})"
@@ -193,12 +193,12 @@ class Writer:
         return params, lines, f"move {passed}" if p.mode == "move" else passed
 
     def function(self, c: Callee, owner: str | None) -> None:
-        params, body, passed = ["cx: u64"], [], []
+        params, body, passed = ["bpy_cx: u64"], [], []
         if owner and c.receiver:
             params.append("bpy_handle: u64")
             body += [
                 f"let .Some(bpy_self) = std.hot.try_box_take<{owner}>(bpy_handle) else {{",
-                f"    BpyOut.unusable(cx, {self.classes.index(owner)})",
+                f"    BpyOut.unusable(bpy_cx, {self.classes.index(owner)})",
                 "    return",
                 "}",
                 f"defer {{ std.hot.box_put<{owner}>(bpy_handle, move bpy_self) }}",
@@ -213,7 +213,7 @@ class Writer:
         if c.error:
             body += [
                 f"let bpy_t = try {call}",
-                "BpyOut.open(cx)",
+                "BpyOut.open(bpy_cx)",
                 "match bpy_t {",
                 f"    .Ok({'_' if c.returns == UNIT else 'bpy_r'}) => {{",
                 *self.put(c.returns, "bpy_r", "        "),
@@ -225,7 +225,7 @@ class Writer:
             ]
         else:
             kept = "" if c.returns == UNIT else "let bpy_r = "
-            body += [f"{kept}{call}", "BpyOut.open(cx)", *self.put(c.returns, "bpy_r", "")]
+            body += [f"{kept}{call}", "BpyOut.open(bpy_cx)", *self.put(c.returns, "bpy_r", "")]
         # Only an export without `needs` may provide a service, so this one provides `BpyOut` too.
         self.lines += [
             "",
@@ -248,12 +248,14 @@ class Writer:
             message = f"bpy_kind{self.errors.index(error.path)}({value})"
         else:
             message = f'"{error.name}"'
-        out = [f"{pad}BpyOut.text(cx, {message})"]
+        out = [f"{pad}BpyOut.text(bpy_cx, {message})"]
         if error.variants:
-            out.append(f"{pad}BpyOut.text(cx, bpy_kind{self.errors.index(error.path)}({value}))")
+            out.append(
+                f"{pad}BpyOut.text(bpy_cx, bpy_kind{self.errors.index(error.path)}({value}))"
+            )
         for f in error.fields:
             out += self.put(f.type, f"{value}.{f.name}", pad)
-        return [*out, f"{pad}BpyOut.fail_with(cx, {self.errors.index(error.path)})"]
+        return [*out, f"{pad}BpyOut.fail_with(bpy_cx, {self.errors.index(error.path)})"]
 
     def types(self) -> None:
         for i, (path, choice) in enumerate(self.surface.choices.items()):
@@ -287,18 +289,18 @@ class Writer:
         for i, (path, record) in enumerate(self.surface.records.items()):
             self.lines += [
                 "",
-                f"priv fn bpy_put{i}(cx: u64, v: {path}) needs {{ BpyOut }} {{",
+                f"priv fn bpy_put{i}(bpy_cx: u64, v: {path}) needs {{ BpyOut }} {{",
                 *(line for f in record.fields for line in self.put(f.type, f"v.{f.name}", "    ")),
-                f"    BpyOut.record(cx, {i})",
+                f"    BpyOut.record(bpy_cx, {i})",
                 "}",
             ]
         for i, path in enumerate(self.classes):
             self.lines += [
                 "",
-                f"priv fn bpy_new{i}(cx: u64, move v: {path}) needs {{ BpyOut }} {{",
+                f"priv fn bpy_new{i}(bpy_cx: u64, move v: {path}) needs {{ BpyOut }} {{",
                 f"    match std.hot.try_box_new_shared<{path}>(move v) {{",
-                f"        .Ok(handle) => BpyOut.object(cx, {i}, handle)",
-                f"        .Err(_) => BpyOut.too_many(cx, {i})",
+                f"        .Ok(handle) => BpyOut.object(bpy_cx, {i}, handle)",
+                f"        .Err(_) => BpyOut.too_many(bpy_cx, {i})",
                 "    }",
                 "}",
                 "",

@@ -4,7 +4,7 @@ import ast
 import re
 
 from .shim import base, is_given, symbol
-from .signature import Param
+from .signature import SLICE, Param, Type
 from .surface import (
     BYTES,
     FLOATS,
@@ -97,16 +97,15 @@ def argument(p: Param, i: int, surface: Surface) -> tuple[str, str, list[str]]:
     passed = [f"a{i}.data", f"a{i}.count"]
     if kind == TEXT:
         return variable, f"bpy_as_text(&s, {i}, v[{i}], &a{i})", passed
-    if kind.name == BYTES.name:
-        if p.mode == "mut":
-            passed = [f"(void *)a{i}.data", f"a{i}.count"]
-        return variable, f"bpy_as_bytes(&s, {i}, v[{i}], {int(p.mode == 'mut')}, &a{i})", passed
-    element = kind.args[0]
+    if kind.name == BYTES.name and p.mode != "mut":
+        return variable, f"bpy_as_bytes(&s, {i}, v[{i}], &a{i})", passed
+    element = Type("u8") if kind.name == BYTES.name else kind.args[0]
     if element == TEXT:
         read = f"bpy_as_texts(&s, {i}, v[{i}], &a{i})"
         return variable, read, [*passed, f"a{i}.ends", f"a{i}.texts"]
     codes, size = CODES[element.name[0]], NUMBERS[element.name] // 8
     if p.mode == "mut":
+        codes = "Bbc" if element.name == "u8" else codes
         want = quote(f"a writable buffer of {element}")
         read = f'bpy_as_writable(&s, {i}, v[{i}], {want}, "{codes}", {size}, &a{i})'
         return variable, read, [f"(void *)a{i}.data", f"a{i}.count"]
@@ -119,7 +118,7 @@ def argument(p: Param, i: int, surface: Surface) -> tuple[str, str, list[str]]:
 def is_buffer(p: Param) -> bool:
     """Whether Blood may read the argument where Python keeps it."""
     kind = base(p)
-    return kind.name == BYTES.name or (kind.name in ("slice", "Vec") and kind.args[0] != TEXT)
+    return kind.name == BYTES.name or (kind.name in (SLICE, "Vec") and kind.args[0] != TEXT)
 
 
 def wrapper(c: Callee, surface: Surface, cls: Class | None) -> str:

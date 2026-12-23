@@ -4,7 +4,7 @@ import ast
 
 from .glue import python_default
 from .shim import base
-from .signature import Param, Type
+from .signature import SLICE, TUPLE, Param, Type
 from .surface import (
     BYTES,
     FLOATS,
@@ -41,13 +41,15 @@ class Writer:
             return self.builtin("float")
         if name in NUMBERS:
             return self.builtin("int")
-        if name == "bool" or kind in (TEXT, UNIT) or name == BYTES.name:
+        if name == BYTES.name:
+            return self.builtin("bytes")
+        if name == "bool" or kind == TEXT:
             return self.builtin(name)
-        if name in ("Vec", "slice"):
+        if name in ("Vec", SLICE):
             return f"{self.builtin('list')}[{self.result(kind.args[0])}]"
         if name == "Option":
             return f"{self.result(kind.args[0])} | None"
-        if name == "tuple":
+        if name == TUPLE:
             return f"{self.builtin('tuple')}[{', '.join(map(self.result, kind.args))}]"
         for group in (self.surface.choices, self.surface.records, self.surface.classes):
             if name in group:
@@ -58,7 +60,7 @@ class Writer:
         kind = base(p)
         if kind.name == BYTES.name or p.mode == "mut":
             text = "_Buffer"
-        elif kind.name in ("Vec", "slice"):
+        elif kind.name in ("Vec", SLICE):
             text = f"_Sequence[{self.result(kind.args[0])}]"
             if kind.args[0] != TEXT:
                 text += " | _Buffer"
@@ -84,18 +86,21 @@ class Writer:
     def record(self, record: Record) -> list[str]:
         """What CPython calls a struct sequence: a tuple whose items also have names."""
         items = ", ".join(self.result(f.type) for f in record.fields) or "()"
+        tuple_type = f"{self.builtin('tuple')}[{items}]"
         names = ", ".join(literal([f.name]) for f in record.fields) or "()"
         out = [
             "",
             "@_final",
-            f"class {record.name}({self.builtin('tuple')}[{items}]):",
+            f"class {record.name}({tuple_type}):",
             *docstring(record.doc, "    "),
             f"    __match_args__: _ClassVar[{self.builtin('tuple')}[{names}]]",
-            f"    def __new__(cls, items: _Iterable[{self.builtin('object')}], /) -> _Self: ...",
+            f"    def __new__(cls, items: {tuple_type}, /) -> _Self: ...",
         ]
         for f in record.fields:
             out.append(f"    @{self.builtin('property')}")
-            out.append(f"    def {f.name}(self) -> {self.result(f.type)}: ...")
+            # A field may hide one of a tuple's own methods, as it does at run time.
+            hides = "  # type: ignore" if f.name in ("count", "index") else ""
+            out.append(f"    def {f.name}(self) -> {self.result(f.type)}: ...{hides}")
         return out
 
     def cls(self, cls: Class) -> list[str]:
@@ -123,9 +128,9 @@ def literal(words: list[str] | tuple[str, ...]) -> str:
 def docstring(text: str, pad: str) -> list[str]:
     if not text:
         return []
-    escaped = text.replace("\\", "\\\\").replace('"""', '\\"\\"\\"')
-    if escaped.endswith('"'):
-        escaped = f'{escaped[:-1]}\\"'
+    escaped = text.replace("\\", "\\\\")
+    if '"""' in text or text.endswith('"'):
+        escaped = escaped.replace('"', '\\"')
     lines = escaped.split("\n")
     if len(lines) == 1:
         return [f'{pad}"""{escaped}"""']
@@ -137,8 +142,7 @@ def write(surface: Surface) -> str:
     out = [
         "# Written by blood-python. Do not edit.",
         "import builtins as _builtins",
-        "from collections.abc import Buffer as _Buffer, Iterable as _Iterable, "
-        "Sequence as _Sequence",
+        "from collections.abc import Buffer as _Buffer, Sequence as _Sequence",
         "from typing import ClassVar as _ClassVar, Literal as _Literal, Never as _Never, "
         "Self as _Self, final as _final",
         "",

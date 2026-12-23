@@ -6,6 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 from .signature import (
+    SLICE,
+    TUPLE,
     Field,
     Function,
     Param,
@@ -22,13 +24,14 @@ FLOATS = {"f32": 32, "f64": 64}
 NUMBERS = SIGNED | UNSIGNED | FLOATS
 SCALARS = {*NUMBERS, "bool"}
 BYTE_BUFFERS = {"bytes.Bytes", "std.bytes.Bytes"}
-TEST_FILE = re.compile(r"(^|_)(tests|spec)\.blood$")
+TEST_FILE = re.compile(r"_(tests?|spec)\.blood$|(^|/)tests(\.blood$|/)")
+"""The files that Blood itself keeps out of builds."""
 STRUCT_SEQUENCE = {"n_fields", "n_sequence_fields", "n_unnamed_fields"}
 """What CPython itself stores on the type that records become."""
 
-UNIT = Type("tuple")
+UNIT = Type(TUPLE)
 TEXT = Type("str")
-BYTES = Type("bytes")
+BYTES = Type("[u8]")
 """What `[u8]`, `Vec<u8>` and `std.bytes.Bytes` all become."""
 
 
@@ -188,20 +191,20 @@ class Reader:
             return kind
         if kind.name in BYTE_BUFFERS:
             return replace(BYTES, args=(Type("std.bytes.Bytes"),))
-        if kind.name in ("slice", "Vec"):
+        if kind.args and kind.name in (SLICE, "Vec"):
             element = kind.args[0]
             if element.name == "u8":
                 return replace(BYTES, args=(kind,))
             if not result and element.name not in NUMBERS and element != TEXT:
                 raise Unsupported(f"{where}: a list of `{element}` can't be an argument yet")
             return Type(kind.name, (inner(element),))
-        if kind.name == "Option":
+        if kind.args and kind.name == "Option":
             if kind.args[0].name == "Option" or kind.args[0] == UNIT:
                 raise Unsupported(f"{where}: Python can't tell the two `None`s of `{kind}` apart")
             return Type("Option", (inner(kind.args[0]),))
-        if kind.name == "tuple" and result:
-            return Type("tuple", tuple(map(inner, kind.args)))
-        if kind.name == "tuple":
+        if kind.name == TUPLE and result:
+            return Type(TUPLE, tuple(map(inner, kind.args)))
+        if kind.name == TUPLE:
             raise Unsupported(f"{where}: `{kind}` can't be an argument yet")
         if kind.args:
             raise Unsupported(f"{where}: `{kind}` has no Python form yet")
@@ -302,7 +305,7 @@ class Reader:
         for p in params:
             where = f"{path}, parameter `{p.name}`"
             check_name(p.name, where)
-            if p.mode == "mut" and not (p.type.name == "slice" and p.type.args[0].name in NUMBERS):
+            if p.mode == "mut" and not (p.type.name == SLICE and p.type.args[0].name in NUMBERS):
                 raise Unsupported(f"{where}: `mut` works only for a slice of numbers")
             if p.type.name == "Option" and p.default not in (None, ".None", "Option.None"):
                 raise Unsupported(f"{where}: an `Option` can only default to `.None`")
@@ -354,6 +357,8 @@ def spellings(name: str, scope: str) -> list[str]:
 def check_words(path: str, variants: list[tuple[str, bool]]) -> None:
     seen: dict[str, str] = {}
     for variant, _ in variants:
+        if not variant.isidentifier():
+            raise Unsupported(f"{path}: `{variant}` isn't a Python name. Rename it")
         other = seen.setdefault(snake(variant), variant)
         if other != variant:
             raise Unsupported(
@@ -374,6 +379,8 @@ def check_name(name: str, where: str) -> None:
         raise Unsupported(f"{where}: `{name}` is a Python keyword. Rename it")
     if not name.isidentifier():
         raise Unsupported(f"{where}: `{name}` isn't a Python name. Rename it")
+    if name == "__debug__":
+        raise Unsupported(f"{where}: `{name}` isn't a name Python lets you use. Rename it")
 
 
 def read(namespace: str, listing: list[dict], show: Show, shows: Callable[[str], bool]) -> Surface:
@@ -444,7 +451,7 @@ def mentioned(function: Function, path: str) -> list[str]:
     names = {*function.needs, *function.fails}
 
     def collect(kind: Type) -> None:
-        if kind.name not in (*SCALARS, "str", "tuple", "slice", "Vec", "Option"):
+        if kind.name not in (*SCALARS, "str", TUPLE, SLICE):
             names.add(kind.name)
         for arg in kind.args:
             collect(arg)

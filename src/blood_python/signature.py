@@ -13,22 +13,24 @@ TOKEN = re.compile(
     re.VERBOSE,
 )
 OPEN = {"(": ")", "[": "]", "{": "}", "<": ">"}
+SLICE, TUPLE, ARRAY = "[]", "()", "[;]"
+"""Names for the types that have none. A Blood name can't clash with them."""
 CLAUSES = {"needs", "fails", "requires", "ensures"}
 KINDS = {"struct", "enum", "service", "layer", "trait", "type", "fn"}
 
 
 @dataclass(frozen=True)
 class Type:
-    """A Blood type as written. `slice` and `tuple` stand for `[T]` and `(A, B)`."""
+    """A Blood type as written. `SLICE`, `TUPLE` and `ARRAY` name `[T]`, `(A, B)` and `[T; N]`."""
 
     name: str
     args: tuple["Type", ...] = ()
 
     def __str__(self) -> str:
         inner = ", ".join(map(str, self.args))
-        if self.name == "slice":
+        if self.name == SLICE:
             return f"[{inner}]"
-        if self.name == "tuple":
+        if self.name == TUPLE:
             return f"({inner})"
         return f"{self.name}<{inner}>" if self.args else self.name
 
@@ -107,11 +109,11 @@ class Reader:
         if token == "[":
             element = self.type()
             if self.accept(";"):
-                return Type("array", (element, Type(self.expression({"]"})), *self.closed("]")))
+                return Type(ARRAY, (element, Type(self.expression({"]"})), *self.closed("]")))
             self.expect("]")
-            return Type("slice", (element,))
+            return Type(SLICE, (element,))
         if token == "(":
-            return Type("tuple", self.list(")"))
+            return Type(TUPLE, self.list(")"))
         if not re.match(r"[A-Za-z_]", token):
             raise ValueError(f"can't read the type at `{token}` in: {self.text}")
         name = token.removeprefix("std.") if token.count(".") == 1 else token
@@ -171,7 +173,7 @@ def parse_function(text: str) -> Function:
         default = reader.expression({",", ")"}) if reader.accept("=") else None
         params.append(Param(name, kind, mode, default))
         reader.accept(",")
-    returns = reader.type() if reader.accept("->") else Type("tuple")
+    returns = reader.type() if reader.accept("->") else Type(TUPLE)
     needs: tuple[str, ...] = ()
     fails: tuple[str, ...] = ()
     while clause := reader.next():

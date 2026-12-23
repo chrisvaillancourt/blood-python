@@ -262,3 +262,12 @@ pub fn count_bytes(data: std.bytes.Bytes, move more: std.bytes.Bytes) -> u64 { d
 pub fn add_into(mut into: [f64], xs: [f64]) {
     for i in 0..into.len { into[i] = into[i] + xs[i] }
 }
+
+pub const cx: u64 = 7
+priv const FIVE: u64 = 55
+pub fn default_named_cx(x: u64 = cx) -> u64 { x }
+pub struct tuple { pub n: u64 }
+pub fn named_tuple() -> tuple { tuple { n: 3 } }
+pub fn Counter.twin(c: Counter) -> Counter { Counter.new(c.total) }
+/// Shows """quotes"""
+pub fn quotes() {}
