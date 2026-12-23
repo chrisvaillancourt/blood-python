@@ -1,0 +1,73 @@
+/// Line diffs, patches and three-way merges for Python, from Blood's `diff` package.
+namespace blood_diff
+
+/// Returns a unified diff that turns `old` into `new`, or an empty string when they match.
+///
+/// `context` is how many unchanged lines to keep around each change.
+pub fn unified(old: str, new: str, old_name: str = "a", new_name: str = "b", context: u64 = 3) -> str {
+    text_of(diff.format_unified(old, new, old_name, new_name, context))
+}
+
+/// Returns the runs of equal, deleted and inserted lines that turn `old` into `new`.
+///
+/// Together they cover both texts in order. Line numbers start at 0.
+pub fn edits(old: str, new: str) -> Vec<diff.Edit> { diff.diff_lines(old, new) }
+
+/// Counts the lines that `new` adds, deletes and keeps.
+pub fn stats(old: str, new: str) -> diff.Stats { diff.stats(diff.diff_lines(old, new)) }
+
+/// Why a patch didn't apply.
+pub struct PatchError {
+    pub message: str
+    /// The line of the patch where it stopped, counting from 1.
+    pub line: Option<u64>
+}
+
+/// Applies a unified diff of one file to `text`.
+///
+/// Every context and deleted line must match exactly.
+pub fn apply(text: str, patch: str) -> str fails { PatchError } {
+    let out = try { diff.apply_unified(text, patch)? } catch {
+        diff.PatchError.NotAPatch => fail PatchError { message: "this isn't a unified diff", line: .None }
+        diff.PatchError.BadHunk { at } => fail refused("this hunk header can't be read", at)
+        diff.PatchError.Mismatch { at } => fail refused("this line doesn't match the text", at)
+        diff.PatchError.MultiFile { at } => fail refused("this starts a second file", at)
+    }
+    text_of(out)
+}
+
+/// A merged text, and how many conflicts it holds.
+pub struct Merged {
+    pub text: str
+    pub conflicts: u64
+}
+
+/// How a conflict is written: `merge` shows both sides, `diff3` adds the base, and `zdiff3` also
+/// moves lines that both sides share out of the conflict.
+pub enum Style { Merge, Diff3, Zdiff3 }
+
+/// Merges two texts that both started from `base`, as Git does.
+///
+/// Where both sides changed the same lines, the result has conflict markers with the given names.
+pub fn merge(base: str, ours: str, theirs: str, ours_name: str = "ours", theirs_name: str = "theirs",
+             base_name: str = "base", style: Style = .Merge) -> Merged {
+    let options = diff.Merge3Options {
+        style: match style {
+            .Merge => diff.ConflictStyle.Merge
+            .Diff3 => diff.ConflictStyle.Diff3
+            .Zdiff3 => diff.ConflictStyle.Zdiff3
+        }
+        base_label: base_name.clone()
+        ours_label: ours_name.clone()
+        theirs_label: theirs_name.clone()
+    }
+    let out = diff.merge_lines_3way(base, ours, theirs, options)
+    Merged { conflicts: out.conflicts, text: text_of(out.bytes) }
+}
+
+priv fn refused(why: str, at: u64) -> PatchError {
+    PatchError { message: "line ${at + 1} of the patch: $why", line: .Some(at + 1) }
+}
+
+/// `diff` copies whole lines, so text in means text out.
+priv fn text_of(b: std.bytes.Bytes) -> str { b.to_str() ?? "" }

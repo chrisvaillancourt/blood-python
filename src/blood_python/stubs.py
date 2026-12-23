@@ -63,7 +63,9 @@ def doc(text: str, pad: str) -> str:
     lines = escaped.split("\n")
     if len(lines) == 1:
         return f'{pad}"""{escaped}"""'
-    return "\n".join([f'{pad}"""{lines[0]}', *(pad + x if x else "" for x in lines[1:]), f'{pad}"""'])
+    return "\n".join(
+        [f'{pad}"""{lines[0]}', *(pad + x if x else "" for x in lines[1:]), f'{pad}"""']
+    )
 
 
 def write(surface: Surface) -> str:
@@ -76,8 +78,7 @@ def write(surface: Surface) -> str:
         f"__all__ = {exported(surface)!r}",
         "",
     ]
-    for choice in surface.choices.values():
-        out.append(f"type {choice.name} = Literal[{', '.join(map(repr, choice.words))}]")
+    out += aliases(surface)
     out += [
         "",
         "class BloodError(Exception):",
@@ -116,17 +117,28 @@ def write(surface: Surface) -> str:
     return "\n".join(out) + "\n"
 
 
-def exported(surface: Surface) -> list[str]:
-    """What the compiled module holds. The `Literal` aliases exist only in the stub."""
+def aliases(surface: Surface) -> list[str]:
+    return [
+        f"type {c.name} = Literal[{', '.join(map(repr, c.words))}]"
+        for c in surface.choices.values()
+    ]
+
+
+def compiled(surface: Surface) -> list[str]:
+    """What the compiled module holds."""
     groups = (surface.errors, surface.records, surface.classes)
     names = [item.name for group in groups for item in group.values()]
     return ["BloodError", "TrapError", *names, *(c.name for c in surface.functions)]
 
 
+def exported(surface: Surface) -> list[str]:
+    return [*(c.name for c in surface.choices.values()), *compiled(surface)]
+
+
 def package_init(surface: Surface) -> str:
-    names = exported(surface)
-    listed = "\n".join(f"    {n}," for n in names)
-    return (
-        "# Written by blood-python. Do not edit.\n"
-        f"from ._native import (\n{listed}\n)\n\n__all__ = {names!r}\n"
-    )
+    lines = ["# Written by blood-python. Do not edit."]
+    if surface.choices:
+        lines += ["from typing import Literal", ""]
+    lines += ["from ._native import (", *(f"    {n}," for n in compiled(surface)), ")", ""]
+    lines += [*aliases(surface), "", f"__all__ = {exported(surface)!r}", ""]
+    return "\n".join(lines)

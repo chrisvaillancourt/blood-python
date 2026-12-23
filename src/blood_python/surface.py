@@ -144,7 +144,7 @@ class Reader:
         def inner(t: Type) -> Type:
             return self.resolve(t, scope, where, result)
 
-        if kind.name in SCALARS or kind == TEXT or kind == UNIT:
+        if kind.name in SCALARS or kind in (TEXT, UNIT):
             return kind
         if kind.name in BYTE_BUFFERS and result:
             return replace(BYTES, args=(Type("std.bytes.Bytes"),))
@@ -263,18 +263,16 @@ class Reader:
         returns = self.resolve(function.returns, scope, f"{path}, result", True)
         name = leaf(path)
         doc = item.get("doc", "")
-        return Callee(
-            path, name, doc, tuple(full), returns, function.needs, error, receiver
-        )
+        return Callee(path, name, doc, tuple(full), returns, function.needs, error, receiver)
 
 
-def read(
-    namespace: str, listing: list[dict], show: Show, shows: Callable[[str], bool]
-) -> Surface:
+def read(namespace: str, listing: list[dict], show: Show, shows: Callable[[str], bool]) -> Surface:
     """`listing` is what `blood map --sig` says about the package."""
     own = [
-        s for s in listing
-        if s["visibility"] == "pub" and s["name"].startswith(f"{namespace}.")
+        s
+        for s in listing
+        if s["visibility"] == "pub"
+        and s["name"].startswith(f"{namespace}.")
         and not leaf(s["name"]).startswith(("bpy_", "Bpy"))
     ]
     reader = Reader(namespace, show, shows)

@@ -1,4 +1,4 @@
-"""Turns a project into a compiled module: stages its Blood code, adds the shims, builds and links."""
+"""Turns a project into a compiled module: stages its Blood code, adds the shims, and links."""
 
 import json
 import os
@@ -41,7 +41,9 @@ def find_blood() -> str:
     named = os.environ.get("BLOOD")
     found = shutil.which(named or "blood")
     if not found:
-        wanted = f"BLOOD is set to {named}, which isn't a program" if named else "there's no `blood`"
+        wanted = (
+            f"BLOOD is set to {named}, which isn't a program" if named else "there's no `blood`"
+        )
         raise BuildError(f"{wanted} on PATH. Install Blood: https://github.com/anomalyco/blood")
     return str(Path(found).absolute())
 
@@ -72,9 +74,13 @@ def allow_shims(manifest: Path) -> str:
     code = re.sub(r"//[^\n]*", "", text)
     name = re.search(r'\bPackage\s*\{[^{}]*?\bname:\s*"([^"]+)"', code)
     if not name:
-        raise BuildError(f"{manifest.name} has no `Package {{ name: \"...\" }}`")
+        raise BuildError(f'{manifest.name} has no `Package {{ name: "..." }}`')
     if re.search(r"(?m)^\s*ffi:|[,{]\s*ffi:", code):
-        raise BuildError("package.blood can't have its own `ffi` yet. Move that code to a dependency")
+        raise BuildError(
+            "package.blood can't have its own `ffi` yet. Move that code to a dependency"
+        )
+    if re.search(r"\bsource:\s*\.Path\b", code):
+        raise BuildError("package.blood can't use a `.Path` dependency yet. Use `.Git` or `.Blood`")
     end = text.rstrip().rfind("}")
     head = text[:end].rstrip()
     comma = "" if head.endswith((",", "{")) else ","
@@ -124,7 +130,7 @@ def read_surface(blood: Blood, namespace: str) -> tuple[surface.Surface, Path]:
     if not listing.get("sigs"):
         # `map` finds nothing in code that doesn't load, so let `check` say why.
         blood("check", what="blood check")
-        raise BuildError(f"found nothing in the namespace `{namespace}`")
+        raise BuildError(f"`{namespace}` has no `pub fn` to offer Python")
     own = [s for s in listing["sigs"] if s["name"].startswith(f"{namespace}.")]
     where = (blood.folder / own[0]["file"]).parent
     return surface.read(namespace, own, blood.show, blood.shows), where
@@ -137,17 +143,39 @@ def is_free_threaded() -> bool:
 def link(work: Path, header: str, archive: str, out: Path) -> None:
     compiler = os.environ.get("BLOOD_CC") or os.environ.get("CC") or "clang"
     if sys.platform == "darwin":
-        shape = ["-bundle", "-undefined", "dynamic_lookup", "-Wl,-exported_symbol,_PyInit__native",
-                 "-Wl,-dead_strip", "-Wl,-x"]
+        shape = [
+            "-bundle",
+            "-undefined",
+            "dynamic_lookup",
+            "-Wl,-exported_symbol,_PyInit__native",
+            "-Wl,-dead_strip",
+            "-Wl,-x",
+        ]
     else:
         shape = ["-shared", "-Wl,--exclude-libs,ALL", "-Wl,--gc-sections", "-Wl,-s", "-Wl,-z,now"]
     limited = [] if is_free_threaded() else [f"-DPy_LIMITED_API={LIMITED_API}"]
     run(
-        [compiler, "-O2", "-fPIC", "-fvisibility=hidden", "-Wall", "-Wextra",
-         "-Wno-missing-field-initializers", *limited,
-         f"-I{sysconfig.get_path('include')}", f"-I{HERE}", f"-I{work}",
-         str(work / "module.c"), str(work / archive), "-lm", *shape, "-o", str(out)],
-        work, "compiling the extension",
+        [
+            compiler,
+            "-O2",
+            "-fPIC",
+            "-fvisibility=hidden",
+            "-Wall",
+            "-Wextra",
+            "-Wno-missing-field-initializers",
+            *limited,
+            f"-I{sysconfig.get_path('include')}",
+            f"-I{HERE}",
+            f"-I{work}",
+            str(work / "module.c"),
+            str(work / archive),
+            "-lm",
+            *shape,
+            "-o",
+            str(out),
+        ],
+        work,
+        "compiling the extension",
     )
 
 
@@ -164,8 +192,18 @@ def build(project: Path) -> Built:
     found, where = read_surface(blood, namespace)
     (where / SHIM_FILE).write_text(shim.write(found))
     blood("check", what="blood check")
-    blood("build", namespace, "--emit", "staticlib", *target(), "--emit-header",
-          str(work / "shims.h"), "-o", str(work / "libshims.a"), what="blood build")
+    blood(
+        "build",
+        namespace,
+        "--emit",
+        "staticlib",
+        *target(),
+        "--emit-header",
+        str(work / "shims.h"),
+        "-o",
+        str(work / "libshims.a"),
+        what="blood build",
+    )
     (work / "module.c").write_text(glue.write(found, module, "shims.h"))
     suffix = sysconfig.get_config_var("EXT_SUFFIX") if is_free_threaded() else ".abi3.so"
     library = work / f"_native{suffix}"

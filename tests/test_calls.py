@@ -18,8 +18,15 @@ def test_integers_round_trip_at_their_limits(fx):
 
 @pytest.mark.parametrize(
     ("name", "value"),
-    [("echo_u8", 256), ("echo_u8", -1), ("echo_i8", 128), ("echo_i8", -129),
-     ("echo_u64", 2**64), ("echo_u64", -1), ("add_i64", 2**63)],
+    [
+        ("echo_u8", 256),
+        ("echo_u8", -1),
+        ("echo_i8", 128),
+        ("echo_i8", -129),
+        ("echo_u64", 2**64),
+        ("echo_u64", -1),
+        ("add_i64", 2**63),
+    ],
 )
 def test_out_of_range_integers_are_refused(fx, name, value):
     args = (value, 0) if name == "add_i64" else (value,)
@@ -56,13 +63,13 @@ def test_defaults_and_keywords(fx):
 
 
 def test_bad_argument_lists(fx):
-    with pytest.raises(TypeError, match="missing.*text"):
+    with pytest.raises(TypeError, match=r"missing.*text"):
         fx.repeat()
     with pytest.raises(TypeError, match="at most 3"):
         fx.repeat("a", 1, "b", 4)
-    with pytest.raises(TypeError, match="unexpected.*nope"):
+    with pytest.raises(TypeError, match=r"unexpected.*nope"):
         fx.repeat("a", nope=1)
-    with pytest.raises(TypeError, match="multiple values.*text"):
+    with pytest.raises(TypeError, match=r"multiple values.*text"):
         fx.repeat("a", text="b")
 
 
@@ -89,6 +96,9 @@ def test_number_slices(fx):
         fx.sum_f64(array.array("f", [1.0]))
     with pytest.raises(TypeError, match="xs"):
         fx.sum_f64(memoryview(array.array("d", [1.0, 2.0, 3.0]))[::2])
+    square = memoryview(bytes(32)).cast("d", shape=[2, 2])
+    with pytest.raises(TypeError, match="one dimension, not 2"):
+        fx.sum_f64(square)
     with pytest.raises(TypeError, match="xs"):
         fx.sum_f64(["a"])
     with pytest.raises(OverflowError):
@@ -139,7 +149,7 @@ def test_records(fx):
 def test_enums_are_strings(fx):
     assert fx.kind_name("same") == "same!"
     assert fx.kind_name() == "left!"
-    with pytest.raises(ValueError, match="same.*only_left.*only_right"):
+    with pytest.raises(ValueError, match=r"same.*only_left.*only_right"):
         fx.kind_name("nope")
 
 

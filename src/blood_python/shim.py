@@ -121,7 +121,9 @@ class Writer:
                 out += self.put(item, f"{value}.{i}", pad)
             return [*out, f"{pad}BpyOut.tuple(cx, {len(kind.args)})"]
         if name in self.surface.choices:
-            return [f"{pad}BpyOut.word(cx, {self.choices.index(name)}, bpy_at_{flat(name)}({value}))"]
+            return [
+                f"{pad}BpyOut.word(cx, {self.choices.index(name)}, bpy_at_{flat(name)}({value}))"
+            ]
         return [f"{pad}bpy_put_{flat(name)}(cx, {value})"]
 
     def argument(self, p: Param) -> tuple[list[str], list[str], str]:
@@ -161,7 +163,7 @@ class Writer:
 
     def function(self, c: Callee, owner: str | None) -> None:
         params, body, passed = ["cx: u64"], [], []
-        if c.receiver:
+        if owner and c.receiver:
             at = self.classes.index(owner)
             params.append("bpy_me: u64")
             body += [

@@ -106,7 +106,7 @@ class Reader:
         if token == "[":
             element = self.type()
             if self.accept(";"):
-                return Type("array", (element, Type(self.expression({"]"}))) + self.closed("]"))
+                return Type("array", (element, Type(self.expression({"]"})), *self.closed("]")))
             self.expect("]")
             return Type("slice", (element,))
         if token == "(":

@@ -417,10 +417,14 @@ static int bpy_as_buffer(const bpy_signature *s, Py_ssize_t i, PyObject *o, cons
     out->viewed = 1;
     const char *format = out->view.format ? out->view.format : "B";
     if (*format == '@' || *format == '=' || *format == '<') format++;
-    if (!*format || format[1] || !strchr(codes, *format) || out->view.itemsize != size ||
-        out->view.ndim != 1) {
+    if (!*format || format[1] || !strchr(codes, *format) || out->view.itemsize != size) {
         PyErr_Format(PyExc_TypeError, "%s() argument '%s' must be %s, not a buffer of '%s'",
                      s->function, s->names[i], want, out->view.format ? out->view.format : "B");
+        return -1;
+    }
+    if (out->view.ndim != 1) {
+        PyErr_Format(PyExc_TypeError, "%s() argument '%s' must have one dimension, not %d",
+                     s->function, s->names[i], out->view.ndim);
         return -1;
     }
     if ((uintptr_t)out->view.buf % (size_t)size) {

@@ -3,7 +3,7 @@ name = "blood-python"
 version = "0.1.0"
 description = "Build Python packages from Blood code"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = "MIT"
 authors = [{ name = "Chris Vaillancourt" }]
 dependencies = ["packaging>=24.2", "pyproject-metadata>=0.9"]
