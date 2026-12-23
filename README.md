@@ -84,7 +84,8 @@ Each package has its own `BloodError`, the base of all its exceptions.
 
 - **Threads:** the GIL is released while Blood runs, so calls run in parallel. Don't change a buffer in one thread while Blood reads it in another. Calls on the same object take turns.
 - **Pythons:** one wheel works on 3.12 and every later version. Free-threaded Python needs its own wheel, built by running that Python.
-- **Platforms:** tested on macOS arm64 and Linux arm64. Linux x86-64 should work but is untested. Windows doesn't.
+- **Platforms:** tested on macOS arm64 and Linux arm64. Linux x86-64 should work but is untested. Windows doesn't work.
+- **Linux wheels:** build them in a `manylinux_2_34` image, with Clang added. They then run on glibc 2.34 or later, such as Ubuntu 22.04 and Debian 12. In a `manylinux_2_28` image, Blood 0.0.20 can't fetch packages.
 - **Traps leak.** Memory in use when a trap happens is never freed ([blood#950](https://github.com/anomalyco/blood/issues/950)), and an object whose method trapped can't be used again. Prefer `fails` for anything a caller can cause.
 - **Objects:** a package can hold about 65,000 live objects of its own classes.
 - **Not yet:** maps, generic functions, class instances as arguments, callbacks into Python, functions that fail with more than one type, a package with its own C code, and `.Path` dependencies.
