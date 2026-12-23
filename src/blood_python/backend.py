@@ -130,8 +130,9 @@ def build_sdist(sdist_directory, config_settings=None) -> str:
     except BuildError as problem:
         raise SystemExit(f"blood-python: {problem}") from None
     named = [Path("pyproject.toml"), *(metadata.license_files or [])]
-    if metadata.readme and metadata.readme.file:
-        named.append(metadata.readme.file)
+    for part in (metadata.readme, metadata.license):
+        if part and not isinstance(part, str) and part.file:
+            named.append(part.file)
     wanted = {project / p for p in named} | set(sources(project))
     base = distribution(metadata)
     files = {str(PurePosixPath(p.relative_to(project))): p.read_bytes() for p in wanted}

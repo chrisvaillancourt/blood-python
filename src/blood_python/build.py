@@ -17,7 +17,7 @@ from . import glue, shim, stubs, surface
 from .signature import parse_manifest
 
 HERE = Path(__file__).parent
-SHIM_FILE = "bpy_shim.blood"
+SHIM_FILES = re.compile(r"bpy_shim\d+\.blood")
 LIMITED_API = "0x030C0000"
 """Python 3.12, so one build works on that version and every later one that has a GIL."""
 MACOS = "15.0"
@@ -78,7 +78,7 @@ def sources(project: Path) -> Iterator[Path]:
 def stage(project: Path, target: Path) -> None:
     """Mirrors the project's sources, leaving Blood's own cache in `target` alone."""
     wanted = {source.relative_to(project): source for source in sources(project)}
-    if clash := next((inside for inside in wanted if inside.name == SHIM_FILE), None):
+    if clash := next((inside for inside in wanted if SHIM_FILES.fullmatch(inside.name)), None):
         raise BuildError(f"rename {clash}: blood-python writes a file with that name")
     for old in [p for p in target.rglob("*") if p.is_file()]:
         inside = old.relative_to(target)
@@ -211,17 +211,19 @@ def build(project: Path) -> Built:
 def build_in(work: Path, project: Path) -> Built:
     source = work / "source"
     stage(project, source)
-    namespace = allow_shims(source / "package.blood")
-    module = re.sub(r"\W", "_", namespace)
+    package = allow_shims(source / "package.blood")
+    namespace = package.replace("-", "_")
+    module = namespace.replace(".", "_")
     blood = Blood(source)
     if (source / "package.lock").exists():
         blood("pkg", "fetch", what="fetching the packages in package.lock")
     found, where = read_surface(blood, namespace)
-    (where / SHIM_FILE).write_text(shim.write(found))
+    for i, text in enumerate(shim.write(found)):
+        (where / f"bpy_shim{i}.blood").write_text(text)
     blood("check", what="blood check")
     target = ["--target", "macos-arm64"] if sys.platform == "darwin" else []
     outputs = ["--emit-header", str(work / "shims.h"), "-o", str(work / "libshims.a")]
-    blood("build", namespace, "--emit", "staticlib", *target, *outputs, what="blood build")
+    blood("build", package, "--emit", "staticlib", *target, *outputs, what="blood build")
     (work / "module.c").write_text(glue.write(found, module, "shims.h"))
     suffix = sysconfig.get_config_var("EXT_SUFFIX") if is_free_threaded() else ".abi3.so"
     library = work / f"_native{suffix}"

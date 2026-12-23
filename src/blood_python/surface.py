@@ -87,6 +87,8 @@ class Callee:
     error: Error | None
     receiver: Param | None = None
     """The object a method is called on."""
+    namespace: str = ""
+    """Where its defaults have their meaning."""
 
 
 @dataclass
@@ -140,6 +142,8 @@ class Reader:
         self.open: list[str] = []
         """The records and errors being read, to notice one that contains itself."""
         self.callees = 0
+        self.types: set[str] = set()
+        """The package's own types, which look like namespaces in the names of their functions."""
 
     def fetch(self, names: list[str]) -> None:
         if missing := [n for n in dict.fromkeys(names) if n not in self.known]:
@@ -167,9 +171,10 @@ class Reader:
             return "std.tasks.PoolTasks"
         found = self.lookup(need, scope)
         default = parse_declaration(found[1]["text"]).default if found else None
-        if not default:
+        if not found or not default:
             raise Unsupported(f"{where}: needs `{need}`, which has no default. Provide it inside")
-        return default
+        layer = self.lookup(default, found[0].rpartition(".")[0])
+        return layer[0] if layer else default
 
     def resolve(
         self, kind: Type, scope: str, where: str, result: bool, nested: bool = False
@@ -315,9 +320,19 @@ class Reader:
         layers = tuple(self.layer(need, scope, path) for need in function.needs)
         returns = self.resolve(function.returns, scope, f"{path}, result", True)
         self.callees += 1
-        doc = item.get("doc", "")
+        while scope in self.types:
+            scope = scope.rpartition(".")[0]
         return Callee(
-            self.callees, path, leaf(path), doc, tuple(full), returns, layers, error, receiver
+            id=self.callees,
+            path=path,
+            name=leaf(path),
+            doc=item.get("doc", ""),
+            params=tuple(full),
+            returns=returns,
+            layers=layers,
+            error=error,
+            receiver=receiver,
+            namespace=scope,
         )
 
     def is_type(self, kind: Type, path: str, scope: str) -> bool:
@@ -365,6 +380,7 @@ def read(namespace: str, listing: list[dict], show: Show, shows: Callable[[str],
     """`listing` is what `blood map --sig` says about the package's own files."""
     own = [s for s in listing if s["visibility"] == "pub" and not TEST_FILE.search(s["file"])]
     reader = Reader(namespace, show, shows)
+    reader.types = {s["name"] for s in own if s["kind"] in ("struct", "enum")}
     functions = [s["name"] for s in own if s["kind"] == "fn"]
     structs = {s["name"] for s in own if s["kind"] == "struct"}
     owners = {f.rpartition(".")[0] for f in functions}

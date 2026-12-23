@@ -245,7 +245,7 @@ pub fn picks(x: str, in_x: str, x_ends: u64, me: [str], cx: u64) -> (str, str, u
     (x.clone(), in_x.clone(), x_ends, me.len, cx)
 }
 /// Ends in a "quote"
-pub fn cafe_or(text: str = "café", mask: u32 = 0xff, scale: f64 = 1e3) -> str { "$text ${mask} ${scale}" }
+pub fn cafe_or(text: str = "café", mask: u32 = 0X1f32, scale: f64 = 1e3) -> str { "$text ${mask} ${scale}" }
 pub struct Tally { pub count: u64, pub index: u64 }
 pub fn tally() -> Tally { Tally { count: 3, index: 4 } }
 pub struct Nothing {}

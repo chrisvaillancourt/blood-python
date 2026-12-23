@@ -89,6 +89,8 @@ class Writer:
         self.errors = list(surface.errors)
         self.classes = list(surface.classes)
         self.temporaries = 0
+        self.defaults: dict[str, list[str]] = {}
+        """Functions that work out a default, by the nested namespace they have to be in."""
 
     def fresh(self) -> str:
         self.temporaries += 1
@@ -147,7 +149,17 @@ class Writer:
             return [f"{pad}bpy_new{self.classes.index(name)}(cx, move {value})"]
         return [f"{pad}bpy_put{self.records.index(name)}(cx, {value})"]
 
-    def argument(self, p: Param, i: int) -> tuple[list[str], list[str], str]:
+    def default(self, c: Callee, p: Param, i: int) -> str:
+        """The default as an expression that means the same in the shim's namespace."""
+        text = p.default or ".None"
+        if p.type.name == "Option" or c.namespace == self.surface.namespace:
+            return text
+        name = f"bpy_d{c.id}_{i}"
+        line = f"pub fn {name}() -> {written(p.type)} {{ {text} }}"
+        self.defaults.setdefault(c.namespace, []).append(line)
+        return f"{c.namespace}.{name}()"
+
+    def argument(self, c: Callee, p: Param, i: int) -> tuple[list[str], list[str], str]:
         """The C-facing parameters, the statements that convert them, and what to pass on."""
         kind = base(p)
         raw, name = f"bpy_p{i}", f"bpy_a{i}"
@@ -174,10 +186,8 @@ class Writer:
             lines = [] if value == raw else [f"let {name} = {value}"]
         else:
             params.insert(0, f"{raw}_given: bool")
-            some, other = value, p.default
-            if p.type.name == "Option":
-                some, other = f".Some({value})", ".None"
-            given = f"if {raw}_given {{ {some} }} else {{ {other} }}"
+            some = f".Some({value})" if p.type.name == "Option" else value
+            given = f"if {raw}_given {{ {some} }} else {{ {self.default(c, p, i)} }}"
             lines = [f"let {name}: {written(p.type)} = {given}"]
         passed = name if lines else raw
         return params, lines, f"move {passed}" if p.mode == "move" else passed
@@ -195,7 +205,7 @@ class Writer:
             ]
             passed.append(("mut " if c.receiver.mode == "mut" else "") + "bpy_self")
         for i, p in enumerate(c.params):
-            more, lines, value = self.argument(p, i)
+            more, lines, value = self.argument(c, p, i)
             params += more
             body += lines
             passed.append(value)
@@ -311,7 +321,8 @@ def written(kind: Type) -> str:
     return str(kind)
 
 
-def write(surface: Surface) -> str:
+def write(surface: Surface) -> list[str]:
+    """The files to compile with the package: the shims, then defaults in nested namespaces."""
     writer = Writer(surface)
     writer.types()
     for c in surface.functions:
@@ -319,5 +330,6 @@ def write(surface: Surface) -> str:
     for path, cls in surface.classes.items():
         for c in cls.callees():
             writer.function(c, path)
-    head = f"/// Written by blood-python. Do not edit.\nnamespace {surface.namespace}\n"
-    return head + SERVICE + "\n".join(writer.lines) + "\n"
+    files = {surface.namespace: [SERVICE, *writer.lines], **writer.defaults}
+    note = "/// Written by blood-python. Do not edit."
+    return ["\n".join([note, f"namespace {ns}", *lines, ""]) for ns, lines in files.items()]

@@ -91,7 +91,7 @@ class Writer:
             f"class {record.name}({self.builtin('tuple')}[{items}]):",
             *docstring(record.doc, "    "),
             f"    __match_args__: _ClassVar[{self.builtin('tuple')}[{names}]]",
-            "    def __new__(cls, items: _Iterable[object], /) -> _Self: ...",
+            f"    def __new__(cls, items: _Iterable[{self.builtin('object')}], /) -> _Self: ...",
         ]
         for f in record.fields:
             out.append(f"    @{self.builtin('property')}")
@@ -146,7 +146,7 @@ def write(surface: Surface) -> str:
         "",
         *aliases(surface),
         "",
-        "class BloodError(Exception):",
+        f"class BloodError({w.builtin('Exception')}):",
         *docstring("Any error raised by this package's Blood code.", "    "),
         "",
         "class TrapError(BloodError):",

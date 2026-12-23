@@ -5,7 +5,19 @@ import re
 
 from .shim import base, is_given, symbol
 from .signature import Param
-from .surface import BYTES, NUMBERS, SIGNED, TEXT, UNSIGNED, Callee, Class, Error, Surface, snake
+from .surface import (
+    BYTES,
+    FLOATS,
+    NUMBERS,
+    SIGNED,
+    TEXT,
+    UNSIGNED,
+    Callee,
+    Class,
+    Error,
+    Surface,
+    snake,
+)
 
 STEMS = {
     **{name: f"int{bits}" for name, bits in SIGNED.items()},
@@ -51,7 +63,7 @@ def python_default(p: Param, surface: Surface) -> str:
     if p.type.name == "bool" and text in ("true", "false"):
         return text.capitalize()
     if p.type.name in NUMBERS:
-        suffixes = "[ui]" if "0x" in text else "[uif]"
+        suffixes = "f" if p.type.name in FLOATS else "[ui]"
         text = re.sub(rf"_?{suffixes}(8|16|32|64)$", "", text)
     elif p.type != TEXT or not re.fullmatch(r'"[^"\\$]*"', text):
         return "..."

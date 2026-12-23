@@ -164,6 +164,20 @@ def test_the_sdist_holds_only_what_a_build_needs_and_builds(
     assert make_wheel(tmp_path / "out/ship-1.0", tmp_path).exists()
 
 
+@pytest.mark.parametrize("table", ['{ file = "LICENSE" }', '{ text = "Ours." }'])
+def test_the_older_license_forms(project, tmp_path, make_wheel, monkeypatch, table):
+    settings = project / "pyproject.toml"
+    text = settings.read_text().replace('license = "MIT"', f"license = {table}")
+    settings.write_text(text.replace('license-files = ["LICENSE"]\n', ""))
+    monkeypatch.chdir(project)
+    with tarfile.open(tmp_path / blood_python.build_sdist(str(tmp_path))) as archive:
+        archive.extractall(tmp_path / "out", filter="data")
+    with zipfile.ZipFile(make_wheel(tmp_path / "out/ship-1.0", tmp_path)) as archive:
+        info = "ship-1.0.dist-info"
+        assert "Ours." in archive.read(f"{info}/METADATA").decode()
+        assert f"{info}/licenses/blood/LICENSE" in archive.namelist()
+
+
 def test_dynamic_metadata_is_refused(project, tmp_path, make_wheel):
     settings = project / "pyproject.toml"
     settings.write_text(settings.read_text().replace('version = "1.0"', 'dynamic = ["version"]'))

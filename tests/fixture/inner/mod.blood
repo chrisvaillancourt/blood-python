@@ -4,3 +4,17 @@ pub struct Place { pub x: u64 }
 
 /// A function in a nested namespace, using a type from its own.
 pub fn place(x: u64) -> Place { Place { x } }
+
+priv const FIVE: u64 = 5
+@derive(Copy)
+pub enum Mode { Fast, Slow }
+
+/// Its defaults mean something only in this namespace.
+pub fn defaults(n: u64 = FIVE, mode: Mode = Mode.Slow, note: Option<str> = .None) -> (u64, Mode) {
+    let _ = note
+    (n, mode)
+}
+
+pub service Greeter default Polite { fn word() -> str; }
+pub layer Polite: Greeter { fn word() -> str { "please" } }
+pub fn greeting() -> str needs { Greeter } { Greeter.word() }

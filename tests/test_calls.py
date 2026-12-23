@@ -394,8 +394,11 @@ def test_names_that_could_clash(fx):
     assert fx.list(5) == [5]
     assert fx.Odd(cls=7).str() == "7"
     assert fx.place(3) == (3,)
-    assert fx.cafe_or() == "café 255 1000.0"
-    assert str(inspect.signature(fx.cafe_or)) == "(text='café', mask=255, scale=1000.0)"
+    assert fx.defaults() == (5, "slow")
+    assert fx.defaults(1, "fast") == (1, "fast")
+    assert fx.greeting() == "please"
+    assert fx.cafe_or() == "café 7986 1000.0"
+    assert str(inspect.signature(fx.cafe_or)) == "(text='café', mask=7986, scale=1000.0)"
 
 
 def test_an_exception_may_use_the_object_that_failed(site):

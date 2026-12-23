@@ -565,7 +565,7 @@ static inline int bpy_store_double(const bpy_signature *s, Py_ssize_t i, PyObjec
 static inline int bpy_store_float(const bpy_signature *s, Py_ssize_t i, PyObject *o, void *to) {
     double v;
     if (bpy_as_float(s, i, o, &v)) return -1;
-    if (isfinite(v) && isinf((float)v)) return bpy_range(s, i, "32 bits");
+    if (isfinite(v) && fabs(v) > FLT_MAX) return bpy_range(s, i, "32 bits");
     *(float *)to = (float)v;
     return 0;
 }

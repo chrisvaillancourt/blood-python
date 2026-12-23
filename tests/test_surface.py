@@ -1,6 +1,8 @@
 """What gets refused, and whether the message says what to change."""
 
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -80,6 +82,26 @@ def test_a_blood_error_is_shown(tmp_path):
 
 def test_nothing_public(tmp_path):
     assert "no `pub fn`" in problem(tmp_path, "priv fn f() -> u64 { 1 }")
+
+
+def test_a_package_name_with_a_hyphen(tmp_path):
+    (tmp_path / "package.blood").write_text('Package { name: "my-pkg" }')
+    (tmp_path / "lib.blood").write_text("namespace my_pkg\n\npub fn ok() -> u64 { 1 }\n")
+    built = build(tmp_path)
+    assert built.module == "my_pkg"
+
+
+def test_types_named_like_builtins(tmp_path):
+    (tmp_path / "package.blood").write_text('Package { name: "names" }')
+    code = "pub enum Exception { A, B }\npub struct object { pub int: u64 }\n"
+    code += "pub fn f() -> Exception { .A }\npub fn g() -> object { object { int: 1 } }\n"
+    (tmp_path / "lib.blood").write_text(f"namespace names\n\n{code}")
+    site = tmp_path / "site/names"
+    site.mkdir(parents=True)
+    (site / "__init__.pyi").write_bytes(build(tmp_path).files["names/__init__.pyi"])
+    command = [sys.executable, "-m", "ty", "check", "--python-version", "3.12", str(site)]
+    done = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stdout
 
 
 def rebuild(project: Path, code: str) -> set[str]:
