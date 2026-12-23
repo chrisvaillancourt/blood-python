@@ -1,0 +1,9 @@
+[project]
+name = "blood-fixture"
+version = "1.2.3"
+description = "Every supported shape, for the tests"
+requires-python = ">=3.11"
+
+[build-system]
+requires = ["blood-python"]
+build-backend = "blood_python"

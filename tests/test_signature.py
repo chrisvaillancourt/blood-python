@@ -1,0 +1,50 @@
+"""Reading Blood signatures as `blood show --sig` prints them."""
+
+import pytest
+
+from blood_python.signature import Param, Type, parse_function, parse_struct, parse_type
+
+
+def test_types():
+    assert parse_type("u64") == Type("u64")
+    assert parse_type("[u8]") == Type("slice", (Type("u8"),))
+    assert parse_type("std.Vec<std.Option<view str>>") == Type(
+        "Vec", (Type("Option", (Type("str"),)),)
+    )
+    assert parse_type("(u64, diff.Edit)") == Type("tuple", (Type("u64"), Type("diff.Edit")))
+    assert parse_type("()") == Type("tuple", ())
+
+
+def test_functions():
+    fn = parse_function(
+        'pub fn f(mut a: [f64], move b: str = ", )", c: Option<u64> = .None) '
+        "-> Vec<str> needs { std.sys.Fs } fails { Bad, x.Worse }"
+    )
+    assert fn.params == (
+        Param("a", parse_type("[f64]"), "mut", None),
+        Param("b", parse_type("str"), "move", '", )"'),
+        Param("c", parse_type("Option<u64>"), "", ".None"),
+    )
+    assert fn.returns == parse_type("Vec<str>")
+    assert fn.needs == ("std.sys.Fs",)
+    assert fn.fails == ("Bad", "x.Worse")
+    assert parse_function("pub fn g()").returns == Type("tuple", ())
+
+
+def test_contracts_are_skipped():
+    fn = parse_function("pub fn q(xs: [f64]) -> f64 requires xs.len >= 1u64 && xs[0] > 0.0")
+    assert fn.returns == Type("f64")
+
+
+def test_generics_are_refused():
+    with pytest.raises(ValueError, match="generic"):
+        parse_function("pub fn f<T: Ord>(x: T) -> T")
+
+
+def test_structs():
+    fields = parse_struct(
+        "namespace n;\n/// Doc.\n@derive(Copy)\npub struct S {\n    /// The {first}.\n"
+        "    pub a: u64,\n    priv b: Map<str, u64> = Map.new()\n    pub c: (u8, u8)\n}"
+    )
+    assert [(f.name, f.public) for f in fields] == [("a", True), ("b", False), ("c", True)]
+    assert fields[2].type == parse_type("(u8, u8)")

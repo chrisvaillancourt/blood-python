@@ -1,0 +1,160 @@
+namespace blood_fixture
+
+pub fn add_i64(a: i64, b: i64) -> i64 { a + b }
+pub fn echo_u8(x: u8) -> u8 { x }
+pub fn echo_i8(x: i8) -> i8 { x }
+pub fn echo_u64(x: u64) -> u64 { x }
+pub fn echo_f32(x: f32) -> f32 { x }
+pub fn echo_f64(x: f64) -> f64 { x }
+pub fn invert(x: bool) -> bool { !x }
+pub fn nothing() {}
+
+/// Repeats `text`.
+///
+/// Fails when there is nothing to repeat.
+pub fn repeat(text: str, times: u64 = 2, sep: str = "-") -> str fails { RepeatError } {
+    if text.is_empty() { fail .Empty }
+    if times > 1000 { fail .TooMany(times) }
+    let out: str = ""
+    for i in 0..times {
+        if i > 0 { out.push(sep) }
+        out.push(text)
+    }
+    out
+}
+
+@derive(std.Show)
+pub enum RepeatError {
+    Empty
+    TooMany(u64)
+}
+
+/// Where a parse stopped.
+@derive(std.Show)
+pub struct ParseError {
+    pub line: u64
+    pub message: str
+}
+
+pub fn parse_even(text: str) -> u64 fails { ParseError } {
+    let n = std.num.parse_u64(text) ?? 1
+    if n % 2 != 0 { fail ParseError { line: 7, message: "not even: $text" } }
+    n
+}
+
+pub fn reverse_bytes(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len)
+    for i in 0..data.len { out.push(data[data.len - 1 - i]) }
+    out
+}
+
+pub fn sum_f64(xs: [f64]) -> f64 {
+    let total: f64 = 0.0
+    for x in xs { total += x }
+    total
+}
+
+pub fn sum_i32(xs: [i32]) -> i64 {
+    let total: i64 = 0
+    for x in xs { total += x.to_i64() }
+    total
+}
+
+/// Doubles every item in place.
+pub fn double_in_place(mut xs: [f64]) {
+    for i in 0..xs.len { xs[i] = xs[i] * 2.0 }
+}
+
+pub fn split_words(text: str) -> Vec<str> { text.split(" ") }
+pub fn join_words(words: [str], sep: str = " ") -> str {
+    let out: str = ""
+    for i in 0..words.len {
+        if i > 0 { out.push(sep) }
+        out.push(words[i])
+    }
+    out
+}
+pub fn squares(n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..n { out.push(i * i) }
+    out
+}
+
+pub fn first_word(text: str) -> Option<str> {
+    if text.is_empty() { return .None }
+    .Some(text.split(" ")[0].clone())
+}
+pub fn or_seven(x: Option<i64>) -> i64 { x ?? 7 }
+pub fn greet(name: Option<str> = .None) -> str {
+    match name {
+        .Some(n) => "hi $n"
+        .None => "hi you"
+    }
+}
+pub fn div_rem(a: u64, b: u64) -> (u64, u64) { (a / b, a % b) }
+
+pub enum Kind { Same, OnlyLeft, OnlyRight }
+
+/// A run of lines.
+pub struct Run {
+    pub kind: Kind
+    pub start: u64
+    pub note: Option<str>
+}
+
+pub fn runs(n: u64) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for i in 0..n {
+        out.push(Run {
+            kind: if i % 2 == 0 { Kind.Same } else { Kind.OnlyRight }
+            start: i * 10
+            note: if i == 0 { .Some("first") } else { .None }
+        })
+    }
+    out
+}
+
+pub fn kind_name(kind: Kind = .OnlyLeft) -> str {
+    match kind {
+        .Same => "same!"
+        .OnlyLeft => "left!"
+        .OnlyRight => "right!"
+    }
+}
+
+/// Counts words.
+pub struct Counter {
+    priv seen: Map<str, u64>
+    priv total: u64
+}
+
+/// Starts at `start`.
+pub fn Counter.new(start: u64 = 0) -> Counter { Counter { seen: Map.new(), total: start } }
+
+/// Adds `word` and returns how often it has been seen.
+pub fn Counter.add(mut c: Counter, word: str) -> u64 {
+    let n = (c.seen.lookup(word) ?? 0) + 1
+    c.seen.insert(word.clone(), n)
+    c.total += 1
+    n
+}
+pub fn Counter.total(c: Counter) -> u64 { c.total }
+pub fn Counter.words(c: Counter) -> Vec<str> { c.seen.keys_view().to_vec() }
+pub fn Counter.checked(c: Counter, max: u64) -> u64 fails { RepeatError } {
+    if c.total > max { fail .TooMany(c.total) }
+    c.total
+}
+pub fn Counter.explode(mut c: Counter, d: u64) -> u64 { c.total / d }
+
+/// Spins for about `rounds` steps, to test that other threads run meanwhile.
+pub fn spin(rounds: u64) -> u64 {
+    let x: u64 = 88172645463325252
+    for _ in 0..rounds {
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+    }
+    x
+}
+
+priv fn hidden() -> u64 { 1 }

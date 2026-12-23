@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.so
+dist/
+build/
+.blood/
+.blood-python/
+.pytest_cache/
+.ruff_cache/
