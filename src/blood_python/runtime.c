@@ -253,7 +253,8 @@ BPY_LOCAL void bpy_unusable(uint64_t cx, uint64_t class) {
 
 BPY_LOCAL void bpy_too_many(uint64_t cx, uint64_t class) {
     CALL->class = &bpy_classes[class];
-    CALL->problem = "no room for another %s: a package can hold about 65,000 objects";
+    CALL->problem = "no room for another %s: a package can hold about 65,000 objects at a time, and can "
+                    "make about 69 billion before the process has to restart";
 }
 
 static void bpy_dealloc(PyObject *self) {

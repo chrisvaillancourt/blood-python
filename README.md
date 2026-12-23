@@ -92,7 +92,8 @@ Every `pub fn` in the package becomes a function, with its `///` comment as the 
 - **CPUs:** a wheel's name can't say which CPU it needs, so Linux builds leave out instructions that older arm64 and x86-64 processors lack. Set `BLOOD_CPU` to build for a newer one, such as `BLOOD_CPU=x86-64-v3`, if you control where the wheel goes.
 - **Traps leak.** Memory in use when a trap happens is never freed ([blood#950](https://github.com/anomalyco/blood/issues/950)), and an object whose method trapped can't be used again. Prefer `fails` for anything a caller can cause.
 - **Deep recursion crashes.** Blood code that recurses too deeply ends the process instead of raising an error.
-- **Objects:** a package can hold about 65,000 live objects of its own classes.
+- **Objects:** a package can hold about 65,000 objects of its own classes at a time, and can make about 69 billion before the process has to restart. Both limits come from Blood.
+- **Forking:** a child process can hang if it was forked while another thread was inside a call. Start processes with `spawn` instead.
 - **What's packed:** an sdist holds `pyproject.toml`, the `.blood` files, `package.lock`, and the README and license files that `pyproject.toml` names. A wheel also carries Blood's own licenses, because Blood's runtime is part of it. Add the licenses of any other packages you use to `license-files`.
 - **Not yet:** maps, generic functions, class instances as arguments or inside other values, structs that contain themselves, callbacks into Python, functions that fail with more than one type, a package with its own C code, and `.Path` dependencies or `batches` in `package.blood`.
 

@@ -40,7 +40,9 @@ class Built:
 
 
 def environment() -> dict[str, str]:
-    """A wheel's name can't say which CPU it needs, so on Linux build for all of them."""
+    """Build for the systems that the wheel's name promises. It can't name a CPU, so for any."""
+    if sys.platform == "darwin":
+        return {**os.environ, "MACOSX_DEPLOYMENT_TARGET": MACOS}
     if sys.platform == "linux" and not os.environ.get("BLOOD_CPU", "").strip():
         return {**os.environ, "BLOOD_CPU": "generic"}
     return dict(os.environ)

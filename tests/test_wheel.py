@@ -185,6 +185,12 @@ def test_linux_wheels_run_on_old_processors(monkeypatch, setting, used):
     assert environment()["BLOOD_CPU"] == used
 
 
+def test_mac_wheels_ignore_the_builders_own_target(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("MACOSX_DEPLOYMENT_TARGET", "26.0")
+    assert environment()["MACOSX_DEPLOYMENT_TARGET"] == "15.0"
+
+
 def test_the_generated_stub_has_no_type_errors(site):
     command = [
         sys.executable,
