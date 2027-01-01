@@ -101,8 +101,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: dnf -q -y install clang lld
+      - name: Install Clang
         if: matrix.container
+        timeout-minutes: 8
+        # Move on from a slow mirror: one of them once held up a release for 19 minutes.
+        run: dnf -q -y --setopt=minrate=200k --setopt=timeout=15 install clang lld
       - name: Install Blood
         run: ci/install-blood.sh "$BLOOD_VERSION" ${{ matrix.system }} ${{ matrix.sha256 }}
       - run: |
