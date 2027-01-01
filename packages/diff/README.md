@@ -2,6 +2,12 @@
 
 Fast line diffs, patches and three-way merges for Python, written in [Blood](https://github.com/anomalyco/blood). Unlike `difflib`, it can also apply a patch and merge two edited copies of a text.
 
+```sh
+pip install blood-diff
+```
+
+It needs Python 3.12 or later, but not a free-threaded one, on an Apple silicon Mac with macOS 15 or later, or on Linux (x86-64 or arm64) with glibc 2.34 or later, such as Ubuntu 22.04 and Debian 12. You don't need Blood. This package and Blood are both young, so expect changes.
+
 ```python
 import blood_diff
 

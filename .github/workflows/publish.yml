@@ -1,0 +1,53 @@
+# Tests everything, then publishes the blood-diff wheels that passed.
+# Raise the version in packages/diff/pyproject.toml first: PyPI never accepts the same one twice.
+name: Publish blood-diff
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to PyPI. Otherwise this is only a rehearsal.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  check:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist
+      - name: Check that there's a wheel for each system
+        run: |
+          ls dist
+          test "$(find dist -name 'blood_diff-*.whl' | wc -l)" -eq 3
+          uvx twine@7.0.0 check --strict dist/*
+
+  # This job can publish, so it runs nothing but uv.
+  publish:
+    needs: check
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write # PyPI trusts this workflow, so there's no password or token to keep.
+    steps:
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist
+      - run: uv publish --trusted-publishing always dist/*

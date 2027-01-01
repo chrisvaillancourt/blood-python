@@ -7,6 +7,19 @@ requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Chris Vaillancourt" }]
+keywords = ["diff", "patch", "merge", "blood"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Text Processing",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Source = "https://github.com/chrisvaillancourt/blood-python/tree/main/packages/diff"
+Issues = "https://github.com/chrisvaillancourt/blood-python/issues"
 
 [build-system]
 requires = ["blood-python"]
