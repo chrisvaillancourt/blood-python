@@ -115,9 +115,11 @@ jobs:
           - arch: x86_64
             runner: ubuntu-24.04
             cpu: Nehalem # 2008: no AVX
+            newer: vpaddd %ymm0, %ymm0, %ymm0
           - arch: aarch64
             runner: ubuntu-24.04-arm
             cpu: cortex-a53 # Armv8.0, as in a Raspberry Pi 3: no LSE atomics
+            newer: .arch_extension lse; ldaddal x0, x1, [sp]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -130,6 +132,12 @@ jobs:
           name: wheel-${{ matrix.arch }}
           path: dist
       - run: sudo apt-get update -qq && sudo apt-get install -qq qemu-user
+      - name: Check that the emulator refuses newer instructions
+        env:
+          NEWER: ${{ matrix.newer }}
+        run: |
+          echo "int main(void) { __asm__(\"$NEWER\"); return 0; }" | gcc -x c - -o newer
+          ! qemu-${{ matrix.arch }} -cpu ${{ matrix.cpu }} ./newer
       - run: |
           uv venv --python 3.12 old
           uv pip install --python old/bin/python pytest dist/blood_diff-*.whl
