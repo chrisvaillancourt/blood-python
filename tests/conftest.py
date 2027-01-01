@@ -5,6 +5,7 @@ An installed `blood_fixture` is used as it is, to try one wheel on several Pytho
 
 import importlib.util
 import os
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -12,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import blood_python
+from blood_python.build import build
 
 FIXTURE = Path(__file__).parent / "fixture"
 
@@ -52,3 +54,22 @@ def fx(site):
     import blood_fixture
 
     return blood_fixture
+
+
+@pytest.fixture
+def run_package(tmp_path):
+    """Builds a package called `t` from Blood files, and returns the words that `code` prints."""
+
+    def run(code: str, files: dict[str, str]) -> list[str]:
+        project, site = tmp_path / "project", tmp_path / "site"
+        for name, text in {"package.blood": 'Package { name: "t" }', **files}.items():
+            (project / name).parent.mkdir(parents=True, exist_ok=True)
+            (project / name).write_text(text)
+        for name, data in build(project).files.items():
+            (site / name).parent.mkdir(parents=True, exist_ok=True)
+            (site / name).write_bytes(data)
+        start = "import sys; sys.path.insert(0, sys.argv[1]); import t"
+        command = [sys.executable, "-I", "-c", f"{start}\n{code}", str(site)]
+        return subprocess.run(command, capture_output=True, text=True, check=True).stdout.split()
+
+    return run

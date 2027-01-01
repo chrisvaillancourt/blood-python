@@ -465,9 +465,8 @@ def test_an_exception_may_use_the_object_that_failed(site):
     """Creating an exception runs the program's code, which must not find the object locked."""
     command = [sys.executable, "-I", "-c", REENTRY, str(site)]
     done = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
-    assert done.stdout.split() == ["2", "raised", "2", "raised", "again", "done"], done.stderr[
-        -500:
-    ]
+    said = ["2", "raised", "2", "raised", "again", "done"]
+    assert (done.stdout.split(), done.returncode) == (said, 0), done.stderr[-500:]
 
 
 def test_match_statements(fx):

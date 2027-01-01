@@ -10,7 +10,6 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
-from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,7 +18,10 @@ from .signature import parse_manifest
 from .surface import check_name
 
 HERE = Path(__file__).parent
-SHIM_FILES = re.compile(r"bpy_shim\d+\.blood")
+SOURCES = (".blood", ".\U0001fa78")
+"""What the name of a Blood file can end in."""
+MANIFESTS = ("package.blood", "package.lock")
+SHIMS = "bpy_shims.blood"
 LIMITED_API = "0x030C0000"
 """Python 3.12, so one build works on that version and every later one that has a GIL."""
 MACOS = "15.0"
@@ -80,36 +82,27 @@ def read_manifest(manifest: Path) -> tuple[dict[str, str], str, int]:
     return fields, text, end
 
 
-def sources(project: Path) -> Iterator[Path]:
-    """The package's own files, chosen as Blood chooses them."""
-    if not (project / "package.blood").exists():
-        raise BuildError(f"there's no package.blood in {project}")
-    yield project / "package.blood"
-    if (project / "package.lock").exists():
-        yield project / "package.lock"
-    fields, _, _ = read_manifest(project / "package.blood")
-    for folder, folders, files in os.walk(project / fields.get("src", '"."').strip('"')):
-        folders[:] = sorted(
-            f
-            for f in folders
-            if not f.startswith(".") and not (Path(folder, f, "package.blood")).exists()
-        )
-        for name in sorted(files):
-            path = Path(folder, name)
-            if name.startswith(".") or path.suffix != ".blood" or name == "package.blood":
-                continue
-            if path.is_symlink():
-                raise BuildError(f"{path.relative_to(project)} is a link, which Blood can't load")
-            yield path
-
-
 def stage(project: Path, target: Path) -> None:
-    for source in sources(project):
-        inside = source.relative_to(project)
-        if SHIM_FILES.fullmatch(inside.name):
-            raise BuildError(f"rename {inside}: blood-python writes a file with that name")
-        (target / inside).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target / inside)
+    """Copies all that Blood could read, and every link, so that Blood decides what counts."""
+    if not (project / "package.blood").is_file():
+        raise BuildError(f"there's no package.blood in {project}")
+    for folder, folders, files in os.walk(project):
+        folders[:] = [f for f in folders if not f.startswith(".")]
+        for name in (*folders, *(f for f in files if not f.startswith("."))):
+            source = Path(folder, name)
+            copy = target / source.relative_to(project)
+            if source.is_symlink():
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.symlink_to(source.readlink())
+            elif source.suffix in SOURCES and source.is_file():
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, copy)
+    for name in MANIFESTS:
+        # These are written to later, which would change what a link leads to.
+        if (project / name).is_symlink():
+            raise BuildError(f"{name} is a symbolic link, which Blood can't load")
+    if (project / "package.lock").exists():
+        shutil.copyfile(project / "package.lock", target / "package.lock")
 
 
 def allow_shims(manifest: Path) -> str:
@@ -131,6 +124,7 @@ class Blood:
     def __init__(self, folder: Path) -> None:
         self.program = find_blood()
         self.folder = folder
+        self.shown: list[str] | None = None
 
     def __call__(self, *args: str, what: str) -> str:
         return run([str(self.program), *args], self.folder, what)
@@ -166,9 +160,10 @@ class Blood:
 
     def shows(self, path: str) -> bool:
         """Whether a type has an `impl Show`."""
-        listing = self.query("map", f"{path.rpartition('.')[0]}.*", "--sig")
-        wanted = re.compile(rf"\bShow for {re.escape(path)}$")
-        return any(s["kind"] == "impl" and wanted.search(s["sig"]) for s in listing.get("sigs", []))
+        if self.shown is None:
+            listing = self.query("map", "**", "std.*", "--sig")["sigs"]
+            self.shown = [s["sig"] for s in listing if s["kind"] == "impl"]
+        return any(sig.endswith(f"Show for {path}") for sig in self.shown)
 
     def notices(self) -> dict[str, bytes]:
         folder = self.program.resolve().parent
@@ -180,16 +175,40 @@ class Blood:
         return {n: (folder / n).read_bytes() for n in NOTICES}
 
 
-def read_surface(blood: Blood, namespace: str) -> tuple[surface.Surface, Path]:
+@dataclass
+class Package:
+    """A project that Blood accepts and that has a Python form."""
+
+    name: str
+    surface: surface.Surface
+    blood: Blood
+    files: list[Path]
+    """Its source files, relative to the project."""
+
+    @property
+    def namespace(self) -> str:
+        return self.surface.namespace
+
+
+def load(project: Path, source: Path) -> Package:
+    """Copies `project` to the new folder `source` and reads it there."""
+    source.mkdir()
+    stage(project, source)
+    name = allow_shims(source / "package.blood")
+    namespace = name.replace("-", "_")
+    check_name(namespace.replace(".", "_"), "package.blood")
+    blood = Blood(source)
+    if (source / "package.lock").exists():
+        blood("pkg", "fetch", what="fetching the packages in package.lock")
     # `map` lists nothing for code that doesn't load, so let `check` say why first.
     blood("check", what="blood check")
-    listing = blood.query("map", "--sig", "--all").get("sigs", [])
-    # It also lists the packages that this one uses. Where those are kept is up to Blood.
-    staged = {path.relative_to(blood.folder) for path in sources(blood.folder)}
-    own = [s for s in listing if Path(s["file"]) in staged]
-    found = surface.read(namespace, own, blood.show, blood.shows)
-    inside = [blood.folder / s["file"] for s in own if s["name"].startswith(f"{namespace}.")]
-    return found, min(inside, key=lambda f: len(f.parts)).parent
+    listing = blood.query("map", "--outline")["outline"]
+    # It also lists the packages that this one uses, which are in Blood's cache.
+    own = [s for s in listing if (source / s["file"]).is_relative_to(source)]
+    files = sorted({Path(s["file"]) for s in own})
+    if clash := next((f for f in files if f.name == SHIMS), None):
+        raise BuildError(f"rename {clash}: blood-python writes a file with that name")
+    return Package(name, surface.read(namespace, own, blood.show, blood.shows), blood, files)
 
 
 def is_free_threaded() -> bool:
@@ -233,23 +252,20 @@ def build_in(work: Path, project: Path) -> Built:
     if sys.platform == "darwin" and platform.machine() != "arm64":
         raise BuildError("on a Mac, use an Apple silicon Python: Blood can't build for Intel here")
     source = work / "source"
-    source.mkdir()
-    stage(project, source)
-    package = allow_shims(source / "package.blood")
-    namespace = package.replace("-", "_")
-    module = namespace.replace(".", "_")
-    check_name(module, "package.blood")
-    blood = Blood(source)
+    package = load(project, source)
+    blood, found = package.blood, package.surface
     notices = blood.notices()
-    if (source / "package.lock").exists():
-        blood("pkg", "fetch", what="fetching the packages in package.lock")
-    found, where = read_surface(blood, namespace)
-    for i, text in enumerate(shim.write(found)):
-        (where / f"bpy_shim{i}.blood").write_text(text)
+    module = package.namespace.replace(".", "_")
+    where = source / min(package.files, key=lambda f: len(f.parts)).parent
+    shims, additions = shim.write(found)
+    (where / SHIMS).write_text(shims)
+    for name, text in additions.items():
+        with open(source / name, "a") as file:
+            file.write(text)
     blood("check", what="blood check")
     target = ["--target", "macos-arm64"] if sys.platform == "darwin" else []
     outputs = ["--emit-header", str(work / "shims.h"), "-o", str(work / "libshims.a")]
-    blood("build", package, "--emit", "staticlib", *target, *outputs, what="blood build")
+    blood("build", package.name, "--emit", "staticlib", *target, *outputs, what="blood build")
     (work / "module.c").write_text(glue.write(found, module, "shims.h"))
     suffix = sysconfig.get_config_var("EXT_SUFFIX") if is_free_threaded() else ".abi3.so"
     library = work / f"_native{suffix}"

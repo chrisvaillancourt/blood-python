@@ -9,13 +9,14 @@ import platform
 import sys
 import sysconfig
 import tarfile
+import tempfile
 import tomllib
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from pyproject_metadata import StandardMetadata
 
-from .build import MACOS, BuildError, build, is_free_threaded, sources
+from .build import MACOS, MANIFESTS, BuildError, build, is_free_threaded, load
 from .surface import Unsupported
 
 
@@ -24,7 +25,23 @@ def read_metadata(project: Path) -> StandardMetadata:
         metadata = StandardMetadata.from_pyproject(tomllib.load(file), project)
     if metadata.dynamic:
         raise BuildError(f"pyproject.toml has to state {', '.join(metadata.dynamic)} itself")
+    named_files(metadata, project)
     return metadata
+
+
+def named_files(metadata: StandardMetadata, project: Path) -> list[Path]:
+    """The README and the licenses, relative to the project."""
+    files = list(metadata.license_files or [])
+    for part in (metadata.readme, metadata.license):
+        if part and not isinstance(part, str) and part.file:
+            files.append(part.file)
+    for file in files:
+        if not (project / file).is_relative_to(project) or ".." in file.parts:
+            raise BuildError(
+                f"pyproject.toml names {file}, which an sdist can't hold. Copy that file into the "
+                "project, and give its path without `..`"
+            )
+    return [(project / file).relative_to(project) for file in files]
 
 
 def distribution(metadata: StandardMetadata) -> str:
@@ -65,11 +82,12 @@ def entry_points(metadata: StandardMetadata) -> str:
 
 def licenses(metadata: StandardMetadata, project: Path, notices: dict[str, bytes]) -> dict:
     """The project's license files, then Blood's in a folder of their own."""
-    own = {PurePosixPath(p).as_posix(): p for p in metadata.license_files or []}
+    own = metadata.license_files or []
+    # Some filesystems can't tell `blood` from `Blood`.
+    if clash := next((p for p in own if p.parts[0].lower() == "blood"), None):
+        raise BuildError(f"rename {clash}: a wheel keeps Blood's own licenses in `blood`")
     blood = {f"blood/{name}": data for name, data in notices.items()}
-    if clash := own.keys() & blood.keys():
-        raise BuildError(f"rename {', '.join(sorted(clash))}: Blood's own license goes there")
-    return {name: (project / p).read_bytes() for name, p in own.items()} | blood
+    return {p.as_posix(): (project / p).read_bytes() for p in own} | blood
 
 
 def write_wheel(path: Path, metadata: StandardMetadata, tag: str, files: dict[str, bytes]) -> None:
@@ -126,16 +144,14 @@ def build_sdist(sdist_directory, config_settings=None) -> str:
     project = Path.cwd()
     try:
         metadata = read_metadata(project)
-        packed = set(sources(project))
-    except BuildError as problem:
+        with tempfile.TemporaryDirectory(prefix="blood-python-") as work:
+            sources = load(project, Path(work, "source")).files
+    except (BuildError, Unsupported) as problem:
         raise SystemExit(f"blood-python: {problem}") from None
-    named = [Path("pyproject.toml"), *(metadata.license_files or [])]
-    for part in (metadata.readme, metadata.license):
-        if part and not isinstance(part, str) and part.file:
-            named.append(part.file)
-    wanted = {project / p for p in named} | packed
+    manifests = [Path(name) for name in MANIFESTS if (project / name).exists()]
+    wanted = {Path("pyproject.toml"), *named_files(metadata, project), *manifests, *sources}
     base = distribution(metadata)
-    files = {str(PurePosixPath(p.relative_to(project))): p.read_bytes() for p in wanted}
+    files = {p.as_posix(): (project / p).read_bytes() for p in wanted}
     files["PKG-INFO"] = bytes(metadata.as_rfc822())
     path = Path(sdist_directory, f"{base}.tar.gz")
     # Fixed times and no owner, so the archive holds nothing about the machine that made it.

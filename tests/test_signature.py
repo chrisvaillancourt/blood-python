@@ -72,6 +72,13 @@ def test_declarations_ignore_what_comments_and_attributes_say():
     assert parse_declaration("pub service Tasks {\n}").default is None
 
 
+def test_declarations_say_where_they_are():
+    found = parse_declaration("namespace a.layer;\npriv layer Live: Fs { fn f() {} }")
+    assert (found.kind, found.namespace, found.private) == ("layer", "a.layer", True)
+    found = parse_declaration("namespace type;\npub struct S { priv n: u64 }")
+    assert (found.kind, found.namespace, found.private) == ("struct", "type", False)
+
+
 @pytest.mark.parametrize(
     "text",
     [

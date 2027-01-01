@@ -193,21 +193,29 @@ class Declaration:
     derives: frozenset[str]
     default: str | None = None
     """What provides a service when nobody says."""
+    private: bool = False
+    namespace: str = ""
+    """That of its file, which is where the names it uses have their meaning."""
 
 
 def parse_declaration(text: str) -> Declaration:
     reader = Reader(text)
     derives: set[str] = set()
+    private, namespace = False, ""
     while reader.peek():
         if attribute := reader.attribute():
             if attribute[0] == "derive":
                 derives |= {d.strip().rpartition(".")[2] for d in attribute[1].split(",")}
             continue
         kind = reader.next()
-        if kind in KINDS:
+        if kind == "namespace":
+            namespace = reader.next()
+        elif kind == "priv":
+            private = True
+        elif kind in KINDS:
             reader.next()
             default = reader.next() if kind == "service" and reader.accept("default") else None
-            return Declaration(kind, frozenset(derives), default)
+            return Declaration(kind, frozenset(derives), default, private, namespace)
     raise ValueError(f"not a declaration: {text}")
 
 

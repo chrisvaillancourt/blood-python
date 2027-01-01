@@ -89,8 +89,8 @@ class Writer:
         self.errors = list(surface.errors)
         self.classes = list(surface.classes)
         self.temporaries = 0
-        self.defaults: dict[str, list[str]] = {}
-        """Functions that work out a default, by the nested namespace they have to be in."""
+        self.defaults: dict[str, str] = {}
+        """Functions that work out a default, by the file they have to be in."""
 
     def fresh(self) -> str:
         self.temporaries += 1
@@ -150,14 +150,21 @@ class Writer:
         return [f"{pad}bpy_put{self.records.index(name)}(bpy_cx, {value})"]
 
     def default(self, c: Callee, p: Param, i: int) -> str:
-        """The default as an expression that means the same in the shim's namespace."""
-        text = p.default or ".None"
-        if p.type.name == "Option" or c.namespace == self.surface.namespace:
-            return text
+        """A call to a function declared beside `c` and like it, so the text means the same."""
+        if p.type.name == "Option":
+            return ".None"
+        parent = c.path.rpartition(".")[0]
         name = f"bpy_d{c.id}_{i}"
-        line = f"pub fn {name}() -> {written(p.type)} {{ {text} }}"
-        self.defaults.setdefault(c.namespace, []).append(line)
-        return f"{c.namespace}.{name}()"
+        kind = p.type.args[0] if p.type.name == BYTES.name else p.type
+        returns, value = str(kind), p.default
+        if kind.name == SLICE:  # A function can't return one: nothing would own its contents.
+            returns = f"Vec<{kind.args[0]}>"
+            value = f"let bpy_s: {kind} = {value}; bpy_s.to_vec()"
+        declared = name if parent == c.namespace else f"{parent}.{name}"
+        function = f"pub fn {declared}() -> {returns} {{ {value} }}"
+        text = self.defaults.get(c.file, "")
+        self.defaults[c.file] = f"{text}\nnamespace {c.namespace}\n{function}\n"
+        return f"{parent}.{name}()"
 
     def argument(self, c: Callee, p: Param, i: int) -> tuple[list[str], list[str], str]:
         """The C-facing parameters, the statements that convert them, and what to pass on."""
@@ -323,8 +330,8 @@ def written(kind: Type) -> str:
     return str(kind)
 
 
-def write(surface: Surface) -> list[str]:
-    """The files to compile with the package: the shims, then defaults in nested namespaces."""
+def write(surface: Surface) -> tuple[str, dict[str, str]]:
+    """A file to compile with the package, and what to add to the end of the package's own."""
     writer = Writer(surface)
     writer.types()
     for c in surface.functions:
@@ -332,6 +339,6 @@ def write(surface: Surface) -> list[str]:
     for path, cls in surface.classes.items():
         for c in cls.callees():
             writer.function(c, path)
-    files = {surface.namespace: [SERVICE, *writer.lines], **writer.defaults}
     note = "/// Written by blood-python. Do not edit."
-    return ["\n".join([note, f"namespace {ns}", *lines, ""]) for ns, lines in files.items()]
+    text = "\n".join([note, f"namespace {surface.namespace}", SERVICE, *writer.lines, ""])
+    return text, writer.defaults

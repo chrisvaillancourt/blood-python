@@ -29,6 +29,9 @@ pub fn f(n: u64) -> u64 fails { A, B } {
     if n == 2 { fail B.X }
     n
 }""",
+    "`bad.R` is `priv`": "priv struct R { pub n: u64 }\npub fn f() -> R { R { n: 1 } }",
+    "`bad.E` is `priv`": """priv struct E { pub n: u64 }
+pub fn f(n: u64) -> u64 fails { E } { if n == 0 { fail E { n } } else { n } }""",
     "private field `x`": "pub struct S { priv x: u64 }\npub fn f() -> S { S { x: 1 } }",
     "variants that carry data": "pub enum E { Full(u64), Empty }\npub fn f() -> E { .Empty }",
     "`from` is a Python keyword": "pub fn slice(from: u64) -> u64 { from }",

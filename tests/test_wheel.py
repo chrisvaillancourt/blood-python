@@ -12,6 +12,8 @@ import pytest
 import blood_python
 from blood_python.build import BuildError, allow_shims, environment, find_blood
 
+ALIAS = ".\U0001fa78"
+"""Blood's other name for `.blood`."""
 GIL = not sysconfig.get_config_var("Py_GIL_DISABLED")
 
 USER = """
@@ -140,13 +142,43 @@ def test_odd_license_names(project, tmp_path, make_wheel):
     assert (tmp_path / 't/ship-1.0.dist-info/licenses/LICENSE,"MIT"').read_text() == "Theirs."
 
 
-def test_a_license_that_would_hide_one_of_bloods(project, tmp_path, make_wheel):
+@pytest.mark.parametrize(
+    "name", ["blood", "blood/LICENSE", "blood/LICENSE/detail.txt", "Blood/LICENSE", "blood/mine"]
+)
+def test_a_license_in_bloods_own_folder_is_refused(project, tmp_path, make_wheel, name):
     settings = project / "pyproject.toml"
-    settings.write_text(settings.read_text().replace('["LICENSE"]', '["blood/LICENSE"]'))
-    (project / "blood").mkdir()
-    (project / "blood/LICENSE").write_text("Ours.")
-    with pytest.raises(SystemExit, match="blood/LICENSE"):
+    settings.write_text(settings.read_text().replace('["LICENSE"]', f'["{name}"]'))
+    (project / name).parent.mkdir(parents=True, exist_ok=True)
+    (project / name).write_text("Ours.")
+    with pytest.raises(SystemExit, match=f"rename {name}"):
         make_wheel(project, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        ('license = "MIT"', 'license = { file = "../LICENSE" }'),
+        ('license = "MIT"', 'license = { file = "venv/../LICENSE" }'),
+        ('readme = ".readme.md"', 'readme = "../readme.md"'),
+        ('readme = ".readme.md"', 'readme = "{}/readme.md"'),
+    ],
+)
+def test_files_that_an_sdist_cannot_hold_are_refused(
+    project, tmp_path, monkeypatch, make_wheel, setting
+):
+    (tmp_path / "LICENSE").write_text("Shared.")
+    (tmp_path / "readme.md").write_text("Shared.")
+    settings = project / "pyproject.toml"
+    old, new = setting
+    text = settings.read_text().replace(old, new.replace("{}", str(tmp_path)))
+    if "file" in new:
+        text = text.replace('license-files = ["LICENSE"]\n', "")
+    settings.write_text(text)
+    with pytest.raises(SystemExit, match="an sdist can't hold"):
+        make_wheel(project, tmp_path)
+    monkeypatch.chdir(project)
+    with pytest.raises(SystemExit, match="an sdist can't hold"):
+        blood_python.build_sdist(str(tmp_path))
 
 
 def test_a_blood_without_its_licenses_is_refused(project, tmp_path, make_wheel, monkeypatch):
@@ -159,20 +191,100 @@ def test_a_blood_without_its_licenses_is_refused(project, tmp_path, make_wheel, 
         make_wheel(project, tmp_path)
 
 
-def test_only_the_packages_own_sources_are_used(project, tmp_path, monkeypatch):
-    (project / "package.blood").write_text('Package { name: "ship", src: "src" }')
-    (project / "src/nested").mkdir(parents=True)
-    (project / "lib.blood").rename(project / "src/lib.blood")
-    (project / "stray.blood").write_text("private")
-    (project / "src/nested/package.blood").write_text('Package { name: "nested" }')
-    (project / "src/nested/private.blood").write_text("private")
+def pack(project, out, monkeypatch) -> set[str]:
+    """The Blood files that an sdist holds. It's unpacked in `out`."""
     monkeypatch.chdir(project)
-    with tarfile.open(tmp_path / blood_python.build_sdist(str(tmp_path))) as archive:
-        packed = {n for n in archive.getnames() if n.endswith(".blood")}
-    assert packed == {"ship-1.0/package.blood", "ship-1.0/src/lib.blood"}
-    (project / "src/link.blood").symlink_to(project / "notes.txt")
-    with pytest.raises(SystemExit, match=r"link\.blood is a link"):
+    with tarfile.open(out / blood_python.build_sdist(str(out))) as archive:
+        archive.extractall(out, filter="data")
+        names = {n.removeprefix("ship-1.0/") for n in archive.getnames()}
+    return {n for n in names if n.endswith((".blood", ALIAS))}
+
+
+def test_the_package_is_what_blood_says_it_is(project, tmp_path, monkeypatch, make_wheel):
+    function = "namespace ship\n\n{} fn {}() -> u64 {{ {} }}\n"
+    (project / "package.blood").write_text('Package { name: "ship", src: "src" }')
+    (project / "stray.blood").write_text("private")
+    (project / "lib.blood").unlink()
+    for name, text in {
+        "lib.blood": function.format("pub", "main", "helper()"),
+        "helper.blood": function.format("priv", "helper", "0"),
+        f"alias{ALIAS}": function.format("pub", "alias", "1"),
+        "sub/package.blood/inside.blood": function.format("pub", "inside", "2"),
+        "sub/beside.blood": function.format("pub", "beside", "3"),
+        "lib_tests.blood": function.format("pub", "tested", "4"),
+        "tests/more.blood": function.format("pub", "tests_use", "5"),
+        ".hidden/more.blood": "private",
+        "nested/package.blood": 'Package { name: "nested" }',
+        "nested/private.blood": "private",
+        "workspace/workspace.blood": "Workspace { members: [] }",
+        "workspace/notes.blood": "private",
+    }.items():
+        (project / "src" / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / "src" / name).write_text(text)
+    own = ["lib.blood", "helper.blood", f"alias{ALIAS}"]
+    own += ["sub/package.blood/inside.blood", "sub/beside.blood"]
+    assert pack(project, tmp_path, monkeypatch) == {"package.blood", *(f"src/{n}" for n in own)}
+    with zipfile.ZipFile(make_wheel(tmp_path / "ship-1.0", tmp_path)) as archive:
+        stub = archive.read("ship/__init__.pyi").decode()
+    assert set(re.findall(r"^def (\w+)", stub, re.M)) == {"main", "alias", "inside", "beside"}
+
+
+def link_a_file(project):
+    (project / "link.blood").symlink_to(project / "notes.txt")
+
+
+def link_the_source(project):
+    (project.parent / "sibling").mkdir()
+    (project / "lib.blood").rename(project.parent / "sibling/lib.blood")
+    (project / "src").symlink_to("../sibling")
+    (project / "package.blood").write_text('Package { name: "ship", src: "src" }')
+
+
+def link_the_manifest(project):
+    (project / "package.blood").rename(project.parent / "package.blood")
+    (project / "package.blood").symlink_to("../package.blood")
+
+
+def enter_another_package(project):
+    (project / "src").mkdir()
+    (project / "lib.blood").rename(project / "src/lib.blood")
+    (project / "src/package.blood").write_text('Package { name: "other" }')
+    (project / "package.blood").write_text('Package { name: "ship", src: "src" }')
+
+
+def choose_batches(project):
+    batches = 'batches: [Batch { name: "b", include: ["lib.blood"] }]'
+    (project / "package.blood").write_text(f'Package {{ name: "ship", {batches} }}')
+
+
+def return_a_map(project):
+    (project / "map.blood").write_text(
+        "namespace ship\n\npub fn bad() -> Map<str, u64> { Map.new() }\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (link_a_file, "link.blood: is a symbolic link"),
+        (link_the_source, "src: is a symbolic link"),
+        (link_the_manifest, "package.blood is a symbolic link"),
+        (enter_another_package, "enters nested package"),
+        (choose_batches, "can't choose its files with `batches`"),
+        (return_a_map, "ship.bad.* has no Python form"),
+    ],
+)
+def test_an_sdist_is_refused_for_the_same_reasons_as_a_wheel(
+    project, tmp_path, monkeypatch, make_wheel, change, why
+):
+    change(project)
+    before = (project / "package.blood").read_bytes()
+    with pytest.raises(SystemExit, match=why):
+        make_wheel(project, tmp_path)
+    monkeypatch.chdir(project)
+    with pytest.raises(SystemExit, match=why):
         blood_python.build_sdist(str(tmp_path))
+    assert (project / "package.blood").read_bytes() == before
 
 
 @pytest.mark.parametrize(("setting", "used"), [(None, "generic"), (" ", "generic"), ("x", "x")])
