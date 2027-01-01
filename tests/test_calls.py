@@ -3,7 +3,6 @@
 import array
 import gc
 import inspect
-import os
 import subprocess
 import sys
 import threading
@@ -270,20 +269,22 @@ def test_one_object_shared_by_threads(fx):
 
 
 def test_other_threads_run_during_a_call(fx):
-    count = min(4, os.cpu_count() or 1)
-    if count == 1:
-        pytest.skip("needs two processors")
-    rounds = 60_000_000
-    started = time.perf_counter()
-    fx.spin(rounds)
-    alone = time.perf_counter() - started
-    threads = [threading.Thread(target=fx.spin, args=(rounds,)) for _ in range(count)]
-    started = time.perf_counter()
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    assert time.perf_counter() - started < 0.75 * count * alone
+    """Looks for a pause as long as the call, which a slow machine can't cause by accident."""
+    spent = []
+
+    def call():
+        started = time.perf_counter()
+        fx.spin(250_000_000)
+        spent.append(time.perf_counter() - started)
+
+    thread = threading.Thread(target=call)
+    longest, last, running = 0.0, time.perf_counter(), True
+    thread.start()
+    while running:
+        running = thread.is_alive()
+        now = time.perf_counter()
+        longest, last = max(longest, now - last), now
+    assert longest < spent[0] / 2
 
 
 def test_finished_threads_leave_nothing_behind(site):
