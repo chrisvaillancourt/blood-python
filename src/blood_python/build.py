@@ -184,7 +184,9 @@ def read_surface(blood: Blood, namespace: str) -> tuple[surface.Surface, Path]:
     # `map` lists nothing for code that doesn't load, so let `check` say why first.
     blood("check", what="blood check")
     listing = blood.query("map", "--sig", "--all").get("sigs", [])
-    own = [s for s in listing if not s["file"].startswith(".blood/")]
+    # It also lists the packages that this one uses. Where those are kept is up to Blood.
+    staged = {path.relative_to(blood.folder) for path in sources(blood.folder)}
+    own = [s for s in listing if Path(s["file"]) in staged]
     found = surface.read(namespace, own, blood.show, blood.shows)
     inside = [blood.folder / s["file"] for s in own if s["name"].startswith(f"{namespace}.")]
     return found, min(inside, key=lambda f: len(f.parts)).parent
