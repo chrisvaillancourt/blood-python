@@ -6,7 +6,7 @@ It does for Blood what PyO3 and maturin do for Rust. Early days: Blood is pre-al
 
 ## Example
 
-[`packages/diff`](packages/diff) wraps Blood's `diff` package:
+[`packages/diff`](packages/diff) wraps Blood's `diff` package. It's on PyPI as [`blood-diff`](https://pypi.org/project/blood-diff/), so `pip install blood-diff` is enough to try it:
 
 ```python
 import blood_diff
