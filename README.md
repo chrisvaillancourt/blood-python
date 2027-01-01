@@ -18,7 +18,7 @@ blood_diff.merge("a\n", "b\n", "c\n", style="diff3")  # Merged(text="<<<<<<< our
 
 ## Make a package
 
-You need [Blood](https://github.com/anomalyco/blood) 0.0.20, Clang 16 or later, and [uv](https://docs.astral.sh/uv/). A project has three files:
+You need [Blood](https://github.com/anomalyco/blood) 0.0.30, Clang 16 or later, and [uv](https://docs.astral.sh/uv/). A project has three files:
 
 ```toml
 # pyproject.toml
@@ -88,7 +88,7 @@ Every `pub fn` in the package becomes a function, with its `///` comment as the 
 - **Buffers:** Blood reads bytes, and a one-dimensional buffer without gaps of exactly the right type (`array`, NumPy) for `[f64]`, where Python keeps them. Anything else is copied first. During a call, other threads mustn't change a buffer that Blood reads, or touch one that Blood changes. A buffer that Blood changes can't share memory with another one it uses in place, so `add(a, out=a)` raises `ValueError`.
 - **Pythons:** one wheel works on 3.12 and every later version. Free-threaded Python needs its own wheel, built by running that Python.
 - **Platforms:** tested on macOS arm64 and Linux arm64. Linux x86-64 should work but is untested. Windows and Intel Macs don't work.
-- **Linux wheels:** build them in a `manylinux_2_34` image, with Clang added. They then run on glibc 2.34 or later, such as Ubuntu 22.04 and Debian 12. In a `manylinux_2_28` image, Blood 0.0.20 can't fetch packages.
+- **Linux wheels:** build them in a `manylinux_2_34` image, with Clang added. They then run on glibc 2.34 or later, such as Ubuntu 22.04 and Debian 12. In a `manylinux_2_28` image, Blood 0.0.30 can't fetch packages.
 - **CPUs:** a wheel's name can't say which CPU it needs, so Linux builds leave out instructions that older arm64 and x86-64 processors lack. Set `BLOOD_CPU` to build for a newer one, such as `BLOOD_CPU=x86-64-v3`, if you control where the wheel goes.
 - **Traps leak.** Memory in use when a trap happens is never freed ([blood#950](https://github.com/anomalyco/blood/issues/950)), and an object whose method trapped can't be used again. Prefer `fails` for anything a caller can cause.
 - **Deep recursion crashes.** Blood code that recurses too deeply ends the process instead of raising an error.
@@ -110,7 +110,7 @@ Every `pub fn` in the package becomes a function, with its `///` comment as the 
 ## Work on it
 
 ```sh
-export BLOOD=~/.blood/toolchains/v0.0.20/blood    # when `blood` on PATH is another version
+export BLOOD=~/.blood/toolchains/v0.0.30/blood    # when `blood` on PATH is another version
 uv sync --all-packages && uv run pytest    # also builds and tests packages/diff
 uv run ruff check . && uv run ty check src
 ```

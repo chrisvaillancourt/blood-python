@@ -82,7 +82,7 @@ def test_code_outside_the_namespace_is_refused(tmp_path):
 
 
 def test_a_blood_error_is_shown(tmp_path):
-    assert "nope is not bound" in problem(tmp_path, "pub fn f() -> u64 { nope() }")
+    assert "unbound_name: nope" in problem(tmp_path, "pub fn f() -> u64 { nope() }")
 
 
 def test_nothing_public(tmp_path):

@@ -13,30 +13,6 @@ typedef struct {
     PyThread_type_lock lock;
 } bpy_instance;
 
-/* ---- Threads ---- */
-
-/* Blood keeps memory for each thread that calls it. Its own cleanup at thread exit misses some of
-   that, so each Python thread's state holds a capsule that cleans up when the thread ends. */
-static _Thread_local int bpy_watched;
-
-static void bpy_thread_ends(PyObject *capsule) {
-    /* At exit, or after a fork, another thread may be the one that clears this state. */
-    if (PyCapsule_GetPointer(capsule, NULL) == (void *)&bpy_watched) {
-        blood_thread_leave();
-        bpy_watched = 0;
-    }
-}
-
-static void bpy_watch(void) {
-    if (bpy_watched) return;
-    PyObject *error = PyErr_GetRaisedException();
-    PyObject *state = PyThreadState_GetDict(); /* borrowed */
-    PyObject *capsule = PyCapsule_New(&bpy_watched, NULL, bpy_thread_ends);
-    if (state && capsule && !PyDict_SetItem(state, bpy_trap_error, capsule)) bpy_watched = 1;
-    Py_XDECREF(capsule);
-    PyErr_SetRaisedException(error); /* and drop any from above: this can wait for another call */
-}
-
 /* ---- One call ---- */
 
 typedef struct {
@@ -55,7 +31,6 @@ typedef struct {
 static void bpy_start(bpy_call *c, PyObject *self) {
     memset(c, 0, sizeof *c);
     PyThread_type_lock lock = self ? ((bpy_instance *)self)->lock : NULL;
-    bpy_watch();
     c->saved = PyEval_SaveThread();
     if (lock) {
         PyThread_acquire_lock(lock, WAIT_LOCK);
@@ -260,7 +235,6 @@ BPY_LOCAL void bpy_too_many(uint64_t cx, uint64_t class) {
 static void bpy_dealloc(PyObject *self) {
     PyTypeObject *type = Py_TYPE(self);
     bpy_instance *o = (bpy_instance *)self;
-    bpy_watch();
     for (bpy_class_kind *k = bpy_classes; k->name; k++) {
         if (k->type == type) k->drop(o->handle);
     }
