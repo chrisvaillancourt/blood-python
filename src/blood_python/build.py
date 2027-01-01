@@ -4,6 +4,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -212,7 +213,8 @@ def link(work: Path, archive: str, out: Path) -> None:
     includes = [f"-I{folder}" for folder in (sysconfig.get_path("include"), HERE, work)]
     inputs = [str(work / "module.c"), str(work / archive), "-lm"]
     options = ["-O2", "-fPIC", "-fvisibility=hidden", *warnings, *limited, *includes]
-    command = [compiler, *options, *inputs, *shape, "-o", str(out)]
+    extra = shlex.split(os.environ.get("CFLAGS", ""))
+    command = [compiler, *options, *extra, *inputs, *shape, "-o", str(out)]
     run(command, work, "compiling the extension")
 
 

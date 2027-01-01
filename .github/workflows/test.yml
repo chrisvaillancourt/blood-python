@@ -1,0 +1,136 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: 0.0.30
+  UV_PYTHON: "3.15"
+
+jobs:
+  test:
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: macos-arm64
+            runner: macos-15
+            sha256: 302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed
+          - system: linux-x86_64
+            runner: ubuntu-24.04
+            sha256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
+          - system: linux-arm64
+            runner: ubuntu-24.04-arm
+            sha256: db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install Blood
+        run: ci/install-blood.sh "$BLOOD_VERSION" ${{ matrix.system }} ${{ matrix.sha256 }}
+      - run: uv sync --all-packages --locked
+      - run: uv run --no-sync ruff check . && uv run --no-sync ruff format --check . && uv run --no-sync ty check src
+        if: matrix.system == 'linux-x86_64'
+      - run: uv run --no-sync pytest
+      - name: Build the packages as an author would
+        run: |
+          uv build --wheel --out-dir dist
+          uv build --wheel --out-dir dist --find-links dist tests/fixture
+      - name: Use one wheel on other Pythons
+        run: |
+          for python in 3.12 3.13 3.14 3.16; do
+            echo "::group::Python $python"
+            uv run --no-project --python "$python" --with pytest --find-links dist \
+              --with blood-python --with blood-fixture pytest tests/test_calls.py
+            echo "::endgroup::"
+          done
+      - name: Free-threaded Python
+        run: |
+          uv run --no-project --python 3.15t --with pytest --find-links dist --with blood-python \
+            pytest tests/test_calls.py
+      - name: Look for memory errors
+        if: runner.os == 'Linux'
+        run: |
+          flags="-g -fsanitize=address,undefined -fno-sanitize-recover=undefined -shared-libasan"
+          CFLAGS=$flags uv build --wheel --out-dir asan --find-links dist tests/fixture
+          LD_PRELOAD=$(clang -print-file-name="libclang_rt.asan-$(uname -m).so") \
+          ASAN_OPTIONS=detect_leaks=0 PYTHONMALLOC=malloc \
+            uv run --no-project --with pytest --with dist/blood_python-*.whl \
+            --with asan/blood_fixture-*.whl pytest tests/test_calls.py -k "not finished_threads"
+
+  wheel:
+    name: blood-diff wheel, ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            system: linux-x86_64
+            sha256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            system: linux-arm64
+            sha256: db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387
+    runs-on: ${{ matrix.runner }}
+    container: quay.io/pypa/manylinux_2_34_${{ matrix.arch }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: dnf -q -y install clang lld
+      - name: Install Blood
+        run: ci/install-blood.sh "$BLOOD_VERSION" ${{ matrix.system }} ${{ matrix.sha256 }}
+      - run: |
+          uv build --wheel --out-dir dist
+          uv build --wheel --out-dir dist --find-links dist --package blood-diff
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-${{ matrix.arch }}
+          path: dist/blood_diff-*.whl
+
+  old-processor:
+    name: blood-diff on an old ${{ matrix.arch }} processor
+    needs: wheel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            cpu: Nehalem # 2008: no AVX
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            cpu: cortex-a53 # Armv8.0, as in a Raspberry Pi 3: no LSE atomics
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-${{ matrix.arch }}
+          path: dist
+      - run: sudo apt-get update -qq && sudo apt-get install -qq qemu-user
+      - run: |
+          uv venv --python 3.12 old
+          uv pip install --python old/bin/python pytest dist/blood_diff-*.whl
+          qemu-${{ matrix.arch }} -cpu ${{ matrix.cpu }} old/bin/python -m pytest packages/diff/tests
